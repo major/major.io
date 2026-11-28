@@ -1,32 +1,33 @@
-# AWS hosting operator guide (WP02 to WP04 foundation)
+# AWS hosting operator guide
 
-> **Status: partial and not applied.** This guide covers only the local foundation: the template, the stack policy, the parameters example, and local checks. Nothing here is applied to AWS. The foundation is not production ready. Do not apply this partial template. The live site stays on GitHub Pages.
+> **Status: partial and not applied.** WP02 to WP04 built the local foundation. This guide records read-only discovery and describes the WP05 CloudFront design and future staging procedure. No new stack or distribution has been deployed or tested live. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
 
 | Item | Value |
 |---|---|
-| Status | Partial. Local foundation only. Nothing applied to AWS. |
+| Status | Local foundation, read-only discovery, and the WP05 plan. No migration resources applied. |
 | Production ready | No |
 | Region | `us-east-1` only |
-| Live site | GitHub Pages, unchanged |
+| Live site | GitHub Pages, unchanged. An existing CloudFront distribution holds the apex alias but does not serve production traffic. |
 | Baseline | [aws-hosting-baseline.md](aws-hosting-baseline.md) |
-| Deferred to WP05 and later | CloudFront, DNS routing (apex ALIAS and `www`), log delivery and `LogPrefix`, OIDC and uploader IAM parameters, cost budgeting, PR CI |
+| Deferred beyond WP05 | Traffic DNS (WP11), log delivery and `LogPrefix`, OIDC and uploader IAM parameters, cost budgeting, PR CI |
 
-## Files in this wave
+## Foundation files (WP02 to WP04)
 
 | Path | Purpose |
 |---|---|
-| `infrastructure/template.yaml` | Content bucket, log bucket, their bucket policies, and the ACM certificate. No CloudFront, Route 53, or IAM resources. |
+| `infrastructure/template.yaml` | At `2c5620d71`: content bucket, log bucket, their bucket policies, and the ACM certificate. CloudFront is the WP05 addition. WP05 does not add Route 53 or IAM resources. |
 | `infrastructure/stack-policy.json` | Allows updates. Denies replace and delete on both buckets. |
 | `infrastructure/parameters.example.json` | Example parameter list. Copy it outside Git before you use it. |
 | `infrastructure/requirements-dev.txt` | Pins `cfn-lint==1.61.0` for local lint. |
-| `infrastructure/tests/test_foundation.py` | Six static tests for the template and stack policy. |
+| `infrastructure/tests/test_foundation.py` | Six foundation tests for the template and stack policy at `2c5620d71`. |
 
 ## Parameters
 
 | Name | Type | Default | Rule |
 |---|---|---|---|
 | `DomainName` | String | None (required) | Lower-case DNS name with at least one dot, such as `major.io`. Maximum 64 characters. ACM limits the common name to 64 octets. |
-| `IncludeWww` | String | `"false"` | `"true"` adds `www.<DomainName>` as a certificate name. Before setting `"true"`, the effective CAA must permit an Amazon CA and the operator must authorize it. Keep `"false"` while CAA blocks issuance. |
+| `IncludeWww` | String | `"false"` | `"true"` adds `www.<DomainName>` to the certificate and, in WP05, to CloudFront only if `AttachSiteAliases` is also `"true"`. Keep `"false"` for staging and the apex transfer. Before setting `"true"`, the effective CAA must permit an Amazon CA and the operator must authorize it. |
+| `AttachSiteAliases` (WP05) | String | `"false"` | `"false"` creates the target distribution without site aliases. `"true"` declares the apex alias and, only if `IncludeWww` is `"true"`, the `www` alias. For this migration, do not set `"true"` until the approved apex transfer succeeds. |
 | `ContentNoncurrentRetentionDays` | Number | `7` | Days to keep noncurrent content versions. Minimum 1. Changing it needs operator approval. |
 | `LogRetentionDays` | Number | `365` | Days to keep log objects. Minimum 1. Changing it needs operator approval. |
 
@@ -37,6 +38,8 @@ The example has no secrets. If your real overrides are sensitive, keep them out 
 ## Outputs
 
 Outputs appear only after the stack reaches `CREATE_COMPLETE` or `UPDATE_COMPLETE`. The stack does not complete until the certificate is `ISSUED`, so do not rely on outputs during the ACM step.
+
+These output names are from the foundation. WP05 staging also needs the target distribution ID and generated CloudFront hostname. Use the completed stack outputs when available; do not guess their keys or values.
 
 | Output | Value |
 |---|---|
@@ -68,6 +71,16 @@ Notes:
 - A stack policy applies to updates only. It does not block `DeleteStack`. Termination protection blocks stack deletion. `Retain` protects the buckets, not the stack.
 - Never bypass `Retain`, termination protection, or the stack policy without a separately approved procedure.
 
+## WP05 CloudFront design
+
+- CloudFront reads from the private content bucket's regional S3 REST endpoint, not an S3 website endpoint. Origin Access Control (OAC) signs the origin requests. The bucket policy grants CloudFront `s3:GetObject` for the target distribution only. Keep S3 public access blocked.
+- Viewers use `GET` and `HEAD`; HTTP redirects to HTTPS. Enable gzip and Brotli compression for eligible responses. The cache key uses the object path and the normalized `Accept-Encoding` for compression variants, not cookies, query strings, or other viewer headers. This does not remove query strings from viewer redirects.
+- Map origin `403` and `404` responses to Hugo's `/404.html` with HTTP status `404`. A private S3 origin can return `403` for a missing key. This mapping also hides real origin permission failures from viewers. If a known uploaded page returns `404`, check that the object exists and verify the OAC and bucket policy before concluding it is missing.
+- Preserve Hugo's directory index routes for both extensionless and dotted slugs, and leave direct asset paths intact. Do not assume any dot makes a path a file. Preserve slash redirects and their query strings as shown in the [HTTP baseline](aws-hosting-baseline.md#live-http-baseline).
+- Keep the baseline RSS copy at `public/feed/index.xml`: `/feed/` serves that object and `/index.xml` still works. Do not infer `/feed/rss` or `/feed/atom` redirects from `static/_redirects`; GitHub Pages returns `404` for them.
+
+These are planned behaviors, not live CloudFront results.
+
 ## Local checks (no AWS calls)
 
 Run these from the repository root:
@@ -76,18 +89,18 @@ Run these from the repository root:
 # 🔍 Lint the template with the pinned cfn-lint
 uv run --no-project --python 3.13 --with-requirements infrastructure/requirements-dev.txt cfn-lint -r us-east-1 -t infrastructure/template.yaml
 
-# 🧪 Run the six static tests
+# 🧪 Run the infrastructure tests
 PYTHONDONTWRITEBYTECODE=1 uv run --no-project --python 3.13 --with-requirements infrastructure/requirements-dev.txt python -m unittest discover -s infrastructure/tests -v
 ```
 
-Last local run: 2026-11-28, about 15:27 America/Chicago. `cfn-lint` exited 0. All six tests passed.
+Foundation run on 2026-11-28, about 3:27 PM America/Chicago: `cfn-lint` exited 0 and all six tests passed. These results do not cover WP05.
 
 ## AWS operator rules
 
-1. Use an approved, short-lived AWS CLI v2 profile only. The operator chooses the account and the profile. Do not put keys in this repository.
+1. Use an approved, short-lived AWS CLI v2 profile only. Discovery used `--profile default` explicitly; that result is not authorization to use it for changes. Confirm the intended account and principal with the operator before any change. Do not commit account IDs, ARNs, or secrets.
 2. Use `REGION=us-east-1` for every command.
 3. Before every command that creates, changes, or deletes anything, run `aws sts get-caller-identity --region "$REGION"` and confirm that `REGION` is `us-east-1`.
-4. Get explicit operator approval for each of these steps: creating a change set, executing it, setting the stack policy, enabling termination protection, adding an ACM validation record, and any DNS change.
+4. Get explicit operator approval for each of these steps: creating a change set, executing it, setting the stack policy, enabling termination protection, adding an ACM validation record, transferring a CloudFront alias, and making any DNS change. Alias transfer and WP11 traffic DNS require separate approvals.
 
 Setup. These commands change nothing:
 
@@ -101,9 +114,20 @@ aws sts get-caller-identity --region "$REGION"   # confirm the expected account 
 [ "$REGION" = us-east-1 ] || echo "STOP: REGION must be us-east-1" >&2
 ```
 
-## Read-only discovery (not yet run)
+## Read-only discovery (2026-11-28)
 
-Status: not run for this wave. These commands call AWS but change nothing. Record the results with the date and time in America/Chicago when you run them.
+These observations are from prior read-only checks, not a new deployment or live test of WP05.
+
+| Check | Observed result |
+|---|---|
+| AWS identity | The explicitly selected `default` profile returned a valid STS identity. |
+| CloudFormation | Stack `major-io` did not exist in `us-east-1`. `validate-template` passed for the foundation at `2c5620d71`, not for a WP05 template. |
+| IAM OIDC | One existing GitHub OIDC provider. Reuse it in the later OIDC work rather than creating a duplicate. |
+| ACM | One `ISSUED`, in-use certificate for `major.io` only in `us-east-1`. Discovery does not grant reuse; do not reuse it without separate approval. |
+| CloudFront | The existing standard distribution `E2CVUP8JO07HJ2` was enabled and `Deployed`. It held `major.io` only and used a legacy S3 website origin. |
+| Production DNS and HTTP | GitHub Pages served the live site, not Cloudflare. `www.major.io` was a CNAME to `major.github.io.` and redirected to the apex over HTTPS. |
+
+Recheck before an approved change. The commands below call AWS but change nothing. Record new results with the date and time in America/Chicago, without account IDs, ARNs, or secrets in Git. See the [baseline](aws-hosting-baseline.md) for DNS and HTTP checks.
 
 ```bash
 # 1. Does the stack exist? "does not exist" means it is absent.
@@ -119,11 +143,19 @@ aws cloudformation validate-template --region "$REGION" \
 aws acm list-certificates --region "$REGION" \
   --includes keyTypes=RSA_1024,RSA_2048,RSA_3072,RSA_4096,EC_prime256v1,EC_secp384r1,EC_secp521r1 \
   --query 'CertificateSummaryList[].[CertificateArn,DomainName,Status]' --output table
+aws acm describe-certificate --region "$REGION" --certificate-arn "<matching certificate ARN>" \
+  --query 'Certificate.{Status:Status,Domain:DomainName,Names:SubjectAlternativeNames,InUseCount:length(InUseBy)}' \
+  --output json
 
 # 4. IAM OIDC providers (IAM is global, so no --region). Used by later work packages.
 aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[].Arn' --output text
 aws iam get-open-id-connect-provider --open-id-connect-provider-arn "<ARN from step 4>" \
   --query 'Url' --output text
+
+# 🔍 5. Confirm the old distribution's status, alias, and origin type.
+aws cloudfront get-distribution --region "$REGION" --id E2CVUP8JO07HJ2 \
+  --query 'Distribution.{Status:Status,Enabled:DistributionConfig.Enabled,Aliases:DistributionConfig.Aliases.Items,Origins:DistributionConfig.Origins.Items[].DomainName}' \
+  --output json
 ```
 
 Warning: `list-certificates` is a starting point, not a full inventory. Listing every key type, as in step 3, widens the search. Other default filters, such as the certificate origin (for example, ACME origins), can still omit certificates, so an empty result does not prove that no matching certificate exists. For a wider read-only inventory, use the ACM console. The template's default `RSA_2048` key is inside the default scope. Reference: https://docs.aws.amazon.com/cli/latest/reference/acm/list-certificates.html
@@ -171,9 +203,9 @@ Review checklist:
 - On CREATE, every action is `Add`.
 - On UPDATE, stop for any `Replacement` of `True` or `Conditional`, any `Remove`, any new IAM resource or policy, or any new paid service. Do not go on to execution until the operator reviews it.
 - The change set has no policy flag. Set the stack policy in a separate step (see below).
-- Cost: the change set does not show cost. Expected new billable items are two S3 buckets (storage and requests). The ACM certificate is free only if it is a public, non-exportable certificate used with ACM-integrated AWS services. Confirm this against current AWS pricing. Cost budgeting is deferred.
+- Cost: the change set does not show cost. Review both S3 buckets (storage and requests) and the WP05 CloudFront usage. The ACM certificate is free only if it is a public, non-exportable certificate used with ACM-integrated AWS services. Confirm this against current AWS pricing. Cost budgeting is deferred.
 
-IAM capabilities: this template has no IAM resources, so no `--capabilities` flag is needed. A later work package that adds IAM roles must add `CAPABILITY_IAM`. Add `CAPABILITY_NAMED_IAM` only if a role or policy gets an explicit name.
+IAM capabilities: the foundation and WP05 do not require `--capabilities`. A later work package that adds IAM roles must add `CAPABILITY_IAM`. Add `CAPABILITY_NAMED_IAM` only if a role or policy gets an explicit name.
 
 ## Execution gate
 
@@ -184,6 +216,7 @@ Do not execute a change set unless all of these are true:
 - You reviewed this change set in the current session. Do not reuse an old review.
 - The identity and region checks passed just before execution.
 - The operator accepts the manual ACM DNS validation step below.
+- For the first CREATE, `AttachSiteAliases` and `IncludeWww` are both `"false"`. An UPDATE that sets `AttachSiteAliases` to `"true"` must follow the approved alias transfer below.
 - The parameters are confirmed. Before `IncludeWww` is `"true"`, the effective CAA must permit an Amazon CA and the operator must authorize it. Keep `"false"` while CAA blocks issuance.
 
 Execute with the default rollback. Never pass `--disable-rollback`:
@@ -255,7 +288,7 @@ aws cloudformation describe-stack-events --region "$REGION" --stack-name "$STACK
 
 ## ACM DNS validation (manual)
 
-After the approved execution, the stack pauses in `CREATE_IN_PROGRESS` until the certificate is `ISSUED`. The outputs are not available yet.
+After the approved execution, the stack pauses in `CREATE_IN_PROGRESS` until its new certificate is `ISSUED`. The outputs are not available yet. The existing apex-only certificate found in discovery is not approved for reuse.
 
 Only add a validation record after the operator approves that exact record. Do not change any other DNS record.
 
@@ -341,22 +374,44 @@ Rules:
 - Adding a SAN later replaces the certificate resource. Expect a new ARN and a new DNS validation.
 - References: [AWS CAA troubleshooting in the ACM User Guide](https://docs.aws.amazon.com/acm/latest/userguide/troubleshooting-caa.html) and [RFC 8659, section 3](https://www.rfc-editor.org/rfc/rfc8659#section-3).
 
-## Traffic and cut-over (deferred to WP11)
+## CloudFront staging and apex alias transfer
 
-- This wave adds no traffic records. The GitHub Pages `A`, `AAAA`, and `www` CNAME records stay as they are.
-- WP11, not this wave: an apex ALIAS with a blank Host, and a `www` record that points to the CloudFront hostname. The CloudFront hostname is not a stack output yet, so do not invent it.
+This is a future procedure, not evidence of a deployment or transfer. Keep the old distribution `E2CVUP8JO07HJ2` intact. Do not delete it or remove its alias to free the name.
+
+1. Only after the later execution gate and separate approvals, create the target distribution with `AttachSiteAliases="false"` and `IncludeWww="false"`. Wait for `Deployed` and verify that it has no site aliases. Leave public traffic DNS unchanged.
+2. Once test content is available, test the generated CloudFront hostname first. Check HTTPS, `GET` and `HEAD`, a known page and asset, slash redirects for extensionless and dotted slugs, `/feed/`, and a missing path that must return the Hugo `404`. Check compression on an eligible asset and confirm that anonymous direct S3 access is denied. Stop if the checks fail.
+3. Before requesting transfer approval, recheck that both distributions are standard and in the same account, the old one still holds `major.io`, and the target is deployed with an attached certificate that covers `major.io`. Use the new stack certificate, not the old one. Follow [AWS CloudFront alternate domain name move options](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/alternate-domain-names-move-options.html). This same-account transfer does not require moving public traffic DNS first.
+4. With separate approval for the exact apex transfer, verify the AWS identity and region again, then use AWS CLI v2 `update-domain-association` with the **target** distribution ID and a fresh ETag from that target. If the ETag lookup fails or a transfer precondition fails, stop and recheck instead of retrying blindly.
+
+   ```bash
+   TARGET_DISTRIBUTION_ID="<target distribution ID from the completed stack>"
+   TARGET_ETAG="$(aws cloudfront get-distribution --region "$REGION" \
+     --id "$TARGET_DISTRIBUTION_ID" --query 'ETag' --output text)"
+   # 🛑 Verify the target and its ETag before running the separately approved transfer.
+   aws cloudfront update-domain-association --region "$REGION" --domain major.io \
+     --target-resource "DistributionId=$TARGET_DISTRIBUTION_ID" --if-match "$TARGET_ETAG"
+   ```
+
+5. Wait for CloudFront to deploy the change and verify `major.io` is on the target and no longer on the old distribution. Reconcile CloudFormation with `AttachSiteAliases="true"` and `IncludeWww="false"` through a reviewed change set. Creating and executing that change set each need approval. Review it as an in-place update to the existing target, not a replacement. After the update, check drift and read both distributions' alias lists again. The target must hold only `major.io`; the old distribution must still exist and must not hold it.
+
+## Traffic and cutover (deferred to WP11)
+
+- Neither WP05 nor the alias transfer authorizes a traffic DNS change. Keep the GitHub Pages `A`, `AAAA`, and `www` CNAME records as they are until the separate WP11 approval.
+- For the approved WP11 apex change, use an apex ALIAS with a blank Host and the verified target CloudFront hostname. Leave `www` unchanged unless its certificate, alias, and traffic DNS changes are separately approved and the CAA gate is met.
 - Before any routing change, export the full Porkbun zone and confirm the TTLs. Use the rollback values in the baseline.
 
 ## Logs and retention
 
-- No raw logs in this wave. Do not paste log lines or sample logs into Git, tickets, or chat.
+- Do not paste raw logs or sample log lines into Git, tickets, or chat.
 - The log bucket is private, requires TLS, and uses SSE-S3.
 - Log delivery and `LogPrefix` are deferred to a later work package.
 - Default retention: 7 days for noncurrent content versions and 365 days for logs. Changing either value needs operator approval.
 
 ## Rollback and cleanup
 
-- **Current host:** nothing to roll back. GitHub Pages is unchanged.
+- **Current host:** nothing to roll back from discovery. GitHub Pages is unchanged.
+- **If traffic DNS changed:** restore the GitHub Pages DNS records from the saved Porkbun zone and baseline using the approved rollback procedure. Verify public DNS and HTTP.
+- **If the apex alias must move back:** get separate approval and explicitly transfer `major.io` back to the old distribution using its ID as the target and a fresh ETag for it. Verify that the old distribution still has a certificate that covers the apex. Verify both alias lists after the move and reconcile CloudFormation to the resulting state through a reviewed change set. Do not assume a CloudFormation rollback restores an alias moved outside the stack.
 - **Retained buckets:** `Retain` keeps the buckets after a failed CREATE or a stack delete. They stay outside the stack's tracking, and they still cost money.
 - **Bucket policies:** the bucket policies do not have `Retain`. After a stack delete, a retained bucket may exist without its deny-cleartext policy. Check it after any delete:
 
@@ -390,19 +445,20 @@ Limits: drift detection covers only the resource types and properties that Cloud
 |---|---|---|
 | WP01 external baseline | Observed | [aws-hosting-baseline.md](aws-hosting-baseline.md): GitHub Pages is live, DNS and HTTP checks, build recipe reran end to end |
 | WP02 to WP04 local foundation | Local validation only | `cfn-lint` exit 0. Six unittest tests passed. The parameters example has no automated test. |
-| This guide | Docs only | Bash blocks checked for syntax. No commands run against AWS or DNS. |
-| AWS discovery (stack, ACM, IAM OIDC) | Not run | Commands listed above |
-| Change set, execution, stack policy, termination protection | Not run. Needs approval. | Steps listed above |
+| This guide update | Docs only | Bash syntax checks only. No new AWS or DNS calls. |
+| AWS and production discovery | Observed, read-only | Explicit `default` profile, absent stack, foundation template validation, ACM, IAM OIDC, legacy CloudFront alias holder, and GitHub Pages DNS and HTTP. See discovery above. |
+| WP05 CloudFront | Planned, not live verified | Private origin, cache and routing design, alias-free staging, and transfer procedure above. |
+| Change set, execution, stack policy, termination protection, alias transfer and reconciliation | Not run. Needs approval. | Steps listed above |
 | ACM DNS validation | Not run. Needs approval. | Steps listed above |
-| CloudFront, routing, log delivery, OIDC and uploader IAM, budgets, PR CI | Deferred to WP05 and later | None |
+| Traffic DNS, log delivery, OIDC and uploader IAM, budgets, PR CI | Deferred beyond WP05 | No changes made |
 
-No row above means a control is deployed. Nothing in AWS is deployed by this wave. This guide does not claim that WP09 or any later work package is complete.
+The existing AWS resources in discovery are not migration resources. None of the new controls have been deployed by this work. This guide does not claim that WP09 or any later work package is complete.
 
 ## Open items
 
-- Choose the AWS account and profile. The operator decides.
+- Confirm the account and approve a short-lived profile for changes. The `default` profile was verified for read-only discovery only.
 - Confirm the Porkbun TTLs and export the full zone, including MX and TXT records, before WP11.
 - Before `IncludeWww` is ever `"true"`, the effective CAA must permit an Amazon CA and the operator must authorize it. Keep `"false"` while CAA blocks issuance.
 - Define a cost budget. Cost budgeting is deferred.
-- Decide on an ignore rule for real parameter files if one is ever kept in the repository. This wave does not change `.gitignore`.
+- Decide on an ignore rule for real parameter files if one is ever kept in the repository. `.gitignore` does not change in WP05.
 - Confirm the GitHub Pages scheduled run time in the Actions history (see the baseline).
