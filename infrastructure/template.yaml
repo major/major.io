@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Foundation for the major.io static site (content bucket, log bucket, and TLS certificate).
+Description: AWS resources for the major.io static site, including a staged CloudFront distribution.
 
 Parameters:
   DomainName:
@@ -12,6 +12,13 @@ Parameters:
   IncludeWww:
     Type: String
     Description: Add www.DomainName as a certificate name when set to true.
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+  AttachSiteAliases:
+    Type: String
+    Description: Attach the site domain to CloudFront only after it is available to move.
     Default: "false"
     AllowedValues:
       - "true"
@@ -29,6 +36,10 @@ Parameters:
 
 Conditions:
   IncludeWwwCondition: !Equals [!Ref IncludeWww, "true"]
+  AttachSiteAliasesCondition: !Equals [!Ref AttachSiteAliases, "true"]
+  AttachWwwAliasCondition: !And
+    - !Condition AttachSiteAliasesCondition
+    - !Condition IncludeWwwCondition
 
 Resources:
   ContentBucket:
@@ -86,6 +97,15 @@ Resources:
             Condition:
               Bool:
                 aws:SecureTransport: "false"
+          - Sid: AllowSiteDistributionGetObject
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${ContentBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
 
   LogBucket:
     Type: AWS::S3::Bucket
@@ -144,6 +164,158 @@ Resources:
         - Key: Project
           Value: !Ref AWS::StackName
 
+  SiteOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        # 🔑 The StackId UUID is unique and fits CloudFront name limits.
+        Name: !Select [2, !Split ["/", !Ref AWS::StackId]]
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SiteCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Select [2, !Split ["/", !Ref AWS::StackId]]
+        DefaultTTL: 600
+        MinTTL: 0
+        MaxTTL: 31536000
+        ParametersInCacheKeyAndForwardedToOrigin:
+          CookiesConfig:
+            CookieBehavior: none
+          HeadersConfig:
+            HeaderBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
+          EnableAcceptEncodingGzip: true
+          EnableAcceptEncodingBrotli: true
+
+  SiteViewerRequest:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: !Select [2, !Split ["/", !Ref AWS::StackId]]
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Canonicalize site URLs and map Hugo indexes to S3 object keys.
+        Runtime: cloudfront-js-2.0
+      FunctionCode: !Sub |
+        function querySuffix(query) {
+          var pairs = [];
+          Object.keys(query).forEach(function (name) {
+            // 🔗 Keep existing percent escapes; escape raw delimiters and controls.
+            var key = name.replace(/[\x00-\x20\x7f#&=]/g, encodeURIComponent);
+            var field = query[name];
+            (field.multiValue || [field]).forEach(function (entry) {
+              var value = entry.value.replace(/[\x00-\x20\x7f#&]/g, encodeURIComponent);
+              pairs.push(key + '=' + value);
+            });
+          });
+          return pairs.length ? '?' + pairs.join('&') : '';
+        }
+
+        function redirect(origin, path, query) {
+          var safePath = path.replace(/[\x00-\x20\x7f\\?#]/g, encodeURIComponent);
+          return {
+            statusCode: 301,
+            headers: { location: { value: origin + safePath + querySuffix(query) } }
+          };
+        }
+
+        function isWebFinger(uri) {
+          var decoded = uri;
+          try {
+            decoded = decodeURIComponent(uri);
+          } catch (error) {
+            // 🛡️ Still check the original path if an escape is malformed.
+          }
+          var path = [];
+          decoded.replace(/\\/g, '/').split('/').forEach(function (segment) {
+            if (segment === '..') {
+              path.pop();
+            } else if (segment && segment !== '.') {
+              path.push(segment);
+            }
+          });
+          return path[0] === '.well-known' && path[1] === 'webfinger';
+        }
+
+        function isDirectoryRoute(uri) {
+          // 📂 Match route shapes, not dots: post bundles put assets below the slug.
+          if (/\/index\.(html|xml)$/.test(uri)) {
+            return false;
+          }
+          return /^\/(?:archives|blank|cv|feed|icanhazip-com-faq|posts|tags|w5wut)$/.test(uri) ||
+            /^\/(?:p|tags)\/[^/]+$/.test(uri) ||
+            /^\/\d{4}\/\d{2}\/\d{2}\/[^/]+$/.test(uri) ||
+            /^\/(?:(?:posts|tags\/[^/]+)\/)?page\/[1-9]\d*$/.test(uri);
+        }
+
+        function handler(event) {
+          var request = event.request;
+          var uri = request.uri;
+          var host = request.headers.host;
+
+          if (isWebFinger(uri)) {
+            return { statusCode: 404 };
+          }
+          // 📭 Let S3 report missing legacy feed objects instead of redirecting.
+          var missingFeed = /^\/feed\/(?:rss|atom)\/?$/.test(uri);
+          if (!missingFeed && host && host.value.toLowerCase() === 'www.${DomainName}') {
+            return redirect('https://${DomainName}', uri, request.querystring);
+          }
+          if (uri === '/feed/') {
+            request.uri = '/feed/index.xml';
+          } else if (uri.endsWith('/')) {
+            request.uri += 'index.html';
+          } else if (isDirectoryRoute(uri)) {
+            return redirect('', uri + '/', request.querystring);
+          }
+          return request;
+        }
+
+  SiteDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Aliases: !If
+          - AttachSiteAliasesCondition
+          - - !Ref DomainName
+            - !If [IncludeWwwCondition, !Sub "www.${DomainName}", !Ref AWS::NoValue]
+          - !Ref AWS::NoValue
+        ViewerCertificate:
+          AcmCertificateArn: !Ref SiteCertificate
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        PriceClass: PriceClass_All
+        IPV6Enabled: true
+        HttpVersion: http2and3
+        Origins:
+          - Id: SiteContent
+            DomainName: !GetAtt ContentBucket.RegionalDomainName
+            OriginAccessControlId: !Ref SiteOriginAccessControl
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: SiteContent
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: !Ref SiteCachePolicy
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt SiteViewerRequest.FunctionARN
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 404
+            ResponsePagePath: /404.html
+          - ErrorCode: 404
+            ResponseCode: 404
+            ResponsePagePath: /404.html
+
 Outputs:
   ContentBucketName:
     Description: Bucket that stores the built static site.
@@ -157,3 +329,17 @@ Outputs:
   DeploymentRegion:
     Description: AWS region where this stack was deployed.
     Value: !Ref AWS::Region
+  DistributionId:
+    Description: CloudFront distribution ID.
+    Value: !Ref SiteDistribution
+  DistributionDomainName:
+    Description: CloudFront hostname for previewing the distribution.
+    Value: !GetAtt SiteDistribution.DomainName
+  ApexDnsTarget:
+    Condition: AttachSiteAliasesCondition
+    Description: CloudFront hostname for the apex DNS record.
+    Value: !GetAtt SiteDistribution.DomainName
+  WwwDnsTarget:
+    Condition: AttachWwwAliasCondition
+    Description: CloudFront hostname for the www DNS record.
+    Value: !GetAtt SiteDistribution.DomainName

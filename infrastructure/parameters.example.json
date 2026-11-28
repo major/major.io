@@ -8,6 +8,10 @@
     "ParameterValue": "false"
   },
   {
+    "ParameterKey": "AttachSiteAliases",
+    "ParameterValue": "false"
+  },
+  {
     "ParameterKey": "ContentNoncurrentRetentionDays",
     "ParameterValue": "7"
   },
