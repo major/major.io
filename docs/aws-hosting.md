@@ -1,15 +1,15 @@
 # AWS hosting operator guide
 
-> **Status: partial and not applied.** WP02 to WP04 built the local foundation. WP05 adds the CloudFront configuration to the template. This guide records read-only discovery and describes the design and future staging procedure. No new stack or distribution has been deployed or tested live. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
+> **Status: partial and not applied.** WP02 to WP04 built the local foundation. WP05 adds the CloudFront configuration to the template. WP06 and WP07 specify log delivery and the GitHub OIDC deployment role; their template changes land with those work packages. This guide records read-only discovery and describes the design and future staging procedure. No new stack or distribution has been deployed or tested live, and no log delivery exists yet. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
 
 | Item | Value |
 |---|---|
-| Status | Local foundation and WP05 template implementation, plus read-only discovery. No migration resources applied. |
+| Status | Local foundation and WP05 template implementation; WP06/WP07 design; read-only discovery. No migration resources applied. |
 | Production ready | No |
 | Region | `us-east-1` only |
 | Live site | GitHub Pages, unchanged. An existing CloudFront distribution holds the apex alias but does not serve production traffic. |
 | Baseline | [aws-hosting-baseline.md](aws-hosting-baseline.md) |
-| Deferred beyond WP05 | Traffic DNS (WP11), log delivery and `LogPrefix`, OIDC and uploader IAM parameters, cost budgeting, PR CI |
+| Deferred beyond WP07 | Traffic DNS (WP11), s3deploy and GitHub Actions plus live OIDC assume tests (WP08), cost budgeting, PR CI |
 
 ## Foundation files (WP02 to WP04)
 
@@ -30,8 +30,9 @@
 | `AttachSiteAliases` (WP05) | String | `"false"` | `"false"` creates the target distribution without site aliases. `"true"` declares the apex alias and, only if `IncludeWww` is `"true"`, the `www` alias. For this migration, do not set `"true"` until the approved apex transfer succeeds. |
 | `ContentNoncurrentRetentionDays` | Number | `7` | Days to keep noncurrent content versions. Minimum 1. Changing it needs operator approval. |
 | `LogRetentionDays` | Number | `365` | Days to keep log objects. Minimum 1. Changing it needs operator approval. |
+| `ExistingGitHubOidcProviderArn` (WP07) | String | None (required) | Exact ARN of the account's existing GitHub OIDC provider. Keep the value outside Git. Use the sentinel `CREATE` only when no provider exists and the operator explicitly approves creating one in this stack. See [WP07](#wp07-github-oidc-and-deployment-role). |
 
-The parameters file is a native CloudFormation list of `ParameterKey` and `ParameterValue` objects. See `infrastructure/parameters.example.json`. AWS CLI v2 accepts it with `file://`.
+The parameters file is a native CloudFormation list of `ParameterKey` and `ParameterValue` objects. See `infrastructure/parameters.example.json`. AWS CLI v2 accepts it with `file://`. WP06 adds no parameters; the `cloudfront/` prefix is fixed by the delivery configuration.
 
 The example has no secrets. If your real overrides are sensitive, keep them out of Git. Store the real file outside the repository, for example under `~/.config/major-io-aws/`. The repository `.gitignore` does not ignore parameter files, so never create the real file inside the worktree.
 
@@ -49,6 +50,9 @@ For WP05 staging, read `DistributionId` and `DistributionDomainName` from the co
 | `DeploymentRegion` | Region where the stack ran |
 | `DistributionId` | Target CloudFront distribution ID |
 | `DistributionDomainName` | Generated CloudFront hostname for staging |
+| `DeployRoleArn` (WP07) | IAM role that the main-branch GitHub Actions workflow assumes through OIDC |
+
+`DeployRoleArn` is a WP07 output. It does not exist until the WP07 template change is applied and the stack completes; confirm it with `describe-stacks` before adding it to GitHub. Do not put the ARN in Git.
 
 Retrieve them after completion:
 
@@ -84,6 +88,192 @@ Notes:
 - Keep the baseline RSS copy at `public/feed/index.xml`: `/feed/` serves that object and `/index.xml` still works. Do not infer `/feed/rss` or `/feed/atom` redirects from `static/_redirects`; GitHub Pages returns `404` for them.
 
 These are expected behaviors of the template, not live CloudFront results.
+
+## WP06 standard logging v2
+
+Status: specified, not applied. No log bucket, delivery, or log object exists yet. Nothing in this section is observed output; it is the design the template and later verification must match.
+
+CloudFront standard logging v2 delivers to the private `LogBucket` through CloudWatch Logs delivery resources in `us-east-1`. Do not enable legacy ACL-based CloudFront logging and do not add a CloudWatch log group.
+
+| Resource | Configuration |
+|---|---|
+| `AWS::Logs::DeliverySource` | `ResourceArn` is the target distribution ARN. `LogType` is `ACCESS_LOGS`. |
+| `AWS::Logs::DeliveryDestination` | S3 destination for the log bucket. `OutputFormat` is `json`. |
+| `AWS::Logs::Delivery` | Source and destination ARNs, the fields below, `S3SuffixPath` `cloudfront`, and `S3EnableHiveCompatiblePath` `true`. |
+| `LogBucketPolicy` | Allows the log delivery service principal to write under `cloudfront/`, restricted by source account and delivery source ARN. The delivery depends on this policy. |
+| Lifecycle | `LogRetentionDays` (default 365) expires objects. No versioning. |
+
+The object key starts with the explicit `cloudfront/` prefix, then Hive date partitions for year, month, and day, which is the plan's `/{yyyy}/{MM}/{dd}` layout. The exact emitted key comes from the delivery configuration and the Hive setting. Confirm it from the first delivered objects; it is unverified.
+
+Record fields:
+
+`date`, `time`, `c-ip`, `c-country`, `asn`, `x-host-header`, `cs-uri-stem`, `cs-method`, `cs(User-Agent)`, `cs(Referer)`, `sc-status`, `sc-bytes`, `x-edge-result-type`, `x-edge-location`, `time-taken`, `x-edge-request-id`, `cs-protocol`, `cs-protocol-version`, `ssl-protocol`.
+
+These fields support traffic, cache, status, latency, protocol, and geographic summaries. Excluded on purpose: `cs-uri-query`, cookies, `x-forwarded-for`, and request bodies. `cs-uri-stem` is the path CloudFront received. Whether it shows the original viewer path or a function-rewritten key is unverified. Do not assume either behavior until a labeled request is checked.
+
+Privacy:
+
+- `c-ip` is personal data. `cs(Referer)` can contain full URLs, including query strings with tokens, email addresses, or search terms. `cs(User-Agent)` can identify a client. Treat every log object as sensitive.
+- Do not paste raw log lines, object keys, or samples into Git, tickets, chat, or pull requests. Report aggregates only.
+- The log bucket is private, TLS-only, and encrypted with SSE-S3. Read it only with a separate read-only log-reader identity, never with the deployment role.
+- Retention is `LogRetentionDays`, default 365. Shortening it needs operator approval because it destroys the available history.
+
+Delivery behavior:
+
+- A new delivery can take up to 12 hours to set up, and records can arrive up to 24 hours late. These limits come from reviewed AWS documentation, not a live run.
+- Delivery is best effort. Records can be delayed, duplicated, or missing, and a quiet prefix does not prove that logging is broken.
+- The staging distribution only produces records when it receives requests. Generate identified test requests before judging delivery.
+- Do not promise complete audit coverage from these logs.
+
+Unverified until an approved live delivery:
+
+- Live JSON schema, field names, and field types.
+- Compression and file extension. This guide assumes gzip for downloads; confirm it from the first objects.
+- The exact key and Hive partition segments under `cloudfront/`.
+- Cache hits, redirects, and 404 records. The plan expects `x-edge-result-type` and `sc-status` to show them, but no record has been checked.
+- Correlation through `x-edge-request-id`, including whether it survives function rewrites and invalidations.
+- That anonymous `GetObject` and `ListBucket` on the log bucket are denied.
+
+### Retrieve a bounded prefix (read-only)
+
+Use an approved read-only profile. Keep the local copy private, bounded to one date, and remove it after the summary.
+
+```bash
+export AWS_PROFILE="<approved-read-only-log-profile>"   # separate from the deploy role
+export REGION=us-east-1
+export LOG_BUCKET="<LogBucketName output>"
+PRIVATE_DIR="$HOME/.local/state/major-io-logs/$(date -u +%Y%m%dT%H%M%SZ)"
+umask 077
+mkdir -p -m 700 "$PRIVATE_DIR"
+
+# 🔎 Metadata only. Stop after 20 keys, then choose one date prefix.
+aws s3api list-objects-v2 --region "$REGION" --bucket "$LOG_BUCKET" \
+  --prefix "cloudfront/" --max-items 20 \
+  --query 'Contents[].[Key,Size,LastModified]' --output table
+
+# 📥 Preview the bounded download, then run it without --dryrun.
+aws s3 cp --recursive --dryrun \
+  "s3://$LOG_BUCKET/cloudfront/<partition from the listing>/" "$PRIVATE_DIR"
+aws s3 cp --recursive --only-show-errors \
+  "s3://$LOG_BUCKET/cloudfront/<partition from the listing>/" "$PRIVATE_DIR"
+```
+
+Notes:
+
+- Do not use `--no-sign-request`. That would test anonymous access, not the approved identity.
+- Keep the prefix to one date partition, not the whole bucket. `aws s3 cp --recursive` does not delete, unlike `sync`.
+- The `<partition from the listing>` placeholder is deliberate because the live key layout is unverified.
+- `umask 077` and mode 700 keep IP addresses and referrers private. Remove the directory after the summary.
+
+### Summarize locally with Polars
+
+Tested locally on 2026-11-28 with synthetic gzip JSONL outside the repository. The run asserted one path count of 2 and a status 200 count of 4. Polars `scan_ndjson` detects gzip from the `.gz` suffix, so keep the downloaded suffix. Adjust the path and fields after the live schema is verified.
+
+```python
+# 🧮 Local aggregation only. Prints counts, never raw log lines.
+import glob
+import polars as pl
+
+paths = sorted(glob.glob("logs/**/*.gz", recursive=True))
+if not paths:
+    raise SystemExit("no .gz log files under logs/")
+
+logs = pl.scan_ndjson(paths, infer_schema_length=10_000).with_columns(
+    pl.col("sc-status").cast(pl.Int64)
+)
+
+print("Top paths")
+print(
+    logs.group_by("cs-uri-stem").len()
+    .sort("len", descending=True)
+    .head(10)
+    .collect()
+)
+
+print("Status counts")
+print(logs.group_by("sc-status").len().sort("sc-status").collect())
+```
+
+If the delivered files are not gzip or not line-delimited JSON, decompress them first, or use `pl.read_json` for a JSON array. That variant is unverified.
+
+Do not commit downloaded files or converted copies. The summary is counts only, but paths and referrers can still be sensitive, so review it before sharing.
+
+### Troubleshooting delivery and drift
+
+Source and sink are separate:
+
+- Source: the `DeliverySource` must point at the target distribution ARN and use `ACCESS_LOGS`. Check it with `aws logs get-delivery-source --name "<source name>"`.
+- Sink: the `DeliveryDestination`, the `Delivery`, the bucket policy, and the `cloudfront/` prefix must agree. Check `get-delivery-destination`, `get-delivery --id`, and the bucket policy. One source can feed several deliveries.
+- If objects are absent, first confirm that the distribution served requests in the window, then allow for the 12-hour setup and 24-hour late delivery limits.
+- If delivery exists but writes fail, check the bucket policy conditions, the bucket region, and the lifecycle rule. Do not open the bucket to make delivery pass.
+
+AWS Logs can add or require a bucket policy statement for the delivery. If CloudFormation does not declare that statement, drift detection reports the bucket policy as modified, and a later stack update can remove it. Do not overwrite or clean the policy by hand. Capture the service statement, add it to the template policy in a reviewed change set, and make the delivery depend on the policy. Recheck `LogBucketPolicy` drift after the update.
+
+Do not diagnose by copying raw log content. Metadata from `list-objects-v2` and the delivery configuration are enough to find most failures.
+
+## WP07 GitHub OIDC and deployment role
+
+Status: specified, not applied. No OIDC role, trust policy, or GitHub variable exists yet. The deployment workflow is WP08.
+
+### Reuse the existing provider
+
+Discovery found one GitHub OIDC provider, and its client ID list includes `sts.amazonaws.com`. Reuse it and do not create a duplicate.
+
+| Parameter | Type | Default | Rule |
+|---|---|---|---|
+| `ExistingGitHubOidcProviderArn` | String | None (required) | Exact ARN of the account's existing GitHub OIDC provider. Provide it out of band; do not put the ARN in Git. Use the sentinel `CREATE` only when no provider exists and the operator explicitly approves creating one in this stack. |
+
+The template must create `AWS::IAM::OIDCProvider` only for `CREATE`, and must not create it when an ARN is supplied. Do not import the shared provider into the stack. Do not enable both behaviors.
+
+### Trust policy
+
+| Claim | Required value |
+|---|---|
+| `aud` | `sts.amazonaws.com` |
+| `sub` | `repo:major/major.io:ref:refs/heads/main` |
+
+- Use exact `StringEquals` conditions. No `StringLike` wildcards on repository, branch, or audience.
+- No GitHub environment by default. If one is adopted later, the subject becomes `repo:major/major.io:environment:<name>`, the environment must enforce branch restrictions, and the branch subject must be removed. Never combine branch and environment subjects.
+- The `Federated` principal is the provider ARN from the parameter. It is not the role, the distribution, or the bucket.
+- Keep pull request, fork, and other repository subjects out of the trust policy. Test them in WP08; a template review is not proof.
+
+### Role and permissions
+
+The role has no `RoleName`, so CloudFormation generates the name. Its change set needs `--capabilities CAPABILITY_IAM`; do not add `CAPABILITY_NAMED_IAM`.
+
+| Scope | Actions | Notes |
+|---|---|---|
+| Content bucket | `s3:ListBucket`, `s3:GetBucketLocation` | Bucket ARN only. |
+| Content objects | `s3:PutObject`, `s3:PutObjectAcl`, `s3:DeleteObject` | `.../*` in the content bucket only. |
+| Distribution | `cloudfront:CreateInvalidation`, `cloudfront:GetInvalidation` | Target distribution ARN only. |
+
+Why `s3:PutObjectAcl`: pinned s3deploy v2.16.0 sends `x-amz-acl: bucket-owner-full-control` (`lib/s3.go:134`). The bucket stays `BucketOwnerEnforced`; this ACL grants no public access.
+
+Excluded on purpose: `s3:GetObject`, all log bucket actions, `s3:DeleteObjectVersion`, `s3:ListBucketVersions`, versioning changes, `cloudfront:UpdateDistribution`, CloudFormation, IAM, and access to any other bucket. Do not add `s3:*` or a wildcard resource to make an upload pass.
+
+### Separate identities
+
+| Job | Identity | Allowed |
+|---|---|---|
+| CloudFormation operator | Approved short-lived human profile | Change sets, stack updates, stack policy, termination protection |
+| Deployment | GitHub OIDC deployment role | Content upload, content delete, and invalidation only |
+| Log reading | Separate read-only profile or role | `ListBucket` and `GetObject` on the log bucket prefix only |
+
+Never reuse one identity for two jobs. The deployment role must not read logs, change infrastructure, or read content objects back.
+
+### Negative checks
+
+Before any live workflow, require all of these to fail:
+
+- Assume the role from a pull request subject, a fork, another repository, or a non-`main` branch.
+- Assume the role with a different audience.
+- Read a log object, list the log bucket, get a content object, update the distribution, change the stack, or touch IAM with the deployment role.
+
+The template review and static tests only show the intended policy. Real workflow and `sts:AssumeRoleWithWebIdentity` tests are deferred to WP08 and need operator approval. Do not run them from a docs change.
+
+### Repository variables (no secrets)
+
+After the stack completes, set these repository variables, not secrets: `AWS_DEPLOY_ROLE_ARN` (from `DeployRoleArn`), `AWS_REGION`, `AWS_CONTENT_BUCKET`, and `AWS_CLOUDFRONT_DISTRIBUTION_ID`. This docs change does not modify GitHub, and WP08 owns the workflow. Do not store static AWS keys.
 
 ## Local checks (no AWS calls)
 
@@ -128,7 +318,8 @@ These observations are from prior read-only checks, not a new deployment or live
 |---|---|
 | AWS identity | The explicitly selected `default` profile returned a valid STS identity. |
 | CloudFormation | Stack `major-io` did not exist in `us-east-1`. This discovery run validated the foundation template at `2c5620d71`. See the evidence ledger for the later WP05 validation. |
-| IAM OIDC | One existing GitHub OIDC provider. Reuse it in the later OIDC work rather than creating a duplicate. |
+| IAM OIDC | One existing GitHub OIDC provider, and its client ID list includes `sts.amazonaws.com`. Reuse it by ARN via `ExistingGitHubOidcProviderArn`; do not create a duplicate. |
+| CloudFront log delivery | Read-only view of the CloudWatch Logs delivery configuration templates showed S3 delivery support for CloudFront access logs, including suffix path and Hive-compatible path settings and `json` output. No delivery is configured. Actual emitted records are unverified. |
 | ACM | One `ISSUED`, in-use certificate for `major.io` only in `us-east-1`. Discovery does not grant reuse; do not reuse it without separate approval. |
 | CloudFront | The existing standard distribution `E2CVUP8JO07HJ2` was enabled and `Deployed`. It held `major.io` only and used a legacy S3 website origin. |
 | Production DNS and HTTP | GitHub Pages served the live site, not Cloudflare. `www.major.io` was a CNAME to `major.github.io.` and redirected to the apex over HTTPS. |
@@ -153,10 +344,10 @@ aws acm describe-certificate --region "$REGION" --certificate-arn "<matching cer
   --query 'Certificate.{Status:Status,Domain:DomainName,Names:SubjectAlternativeNames,InUseCount:length(InUseBy)}' \
   --output json
 
-# 4. IAM OIDC providers (IAM is global, so no --region). Used by later work packages.
+# 4. IAM OIDC providers (IAM is global, so no --region). Used by WP07.
 aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[].Arn' --output text
 aws iam get-open-id-connect-provider --open-id-connect-provider-arn "<ARN from step 4>" \
-  --query 'Url' --output text
+  --query 'ClientIDList' --output text
 
 # 🔍 5. Confirm the old distribution's status, alias, and origin type.
 aws cloudfront get-distribution --region "$REGION" --id E2CVUP8JO07HJ2 \
@@ -174,6 +365,7 @@ Creating a change set needs explicit operator approval, even though nothing exec
 aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
   --template-file infrastructure/template.yaml \
   --parameter-overrides "file://$PARAMETERS_FILE" \
+  --capabilities CAPABILITY_IAM \
   --no-execute-changeset --no-fail-on-empty-changeset
 ```
 
@@ -211,7 +403,7 @@ Review checklist:
 - The change set has no policy flag. Set the stack policy in a separate step (see below).
 - Cost: the change set does not show cost. Review both S3 buckets (storage and requests) and the WP05 CloudFront usage. The ACM certificate is free only if it is a public, non-exportable certificate used with ACM-integrated AWS services. Confirm this against current AWS pricing. Cost budgeting is deferred.
 
-IAM capabilities: the foundation and WP05 do not require `--capabilities`. A later work package that adds IAM roles must add `CAPABILITY_IAM`. Add `CAPABILITY_NAMED_IAM` only if a role or policy gets an explicit name.
+IAM capabilities: WP02 to WP06 do not need a capability. WP07 adds a deployment role with no `RoleName`, so the proposal command above passes `--capabilities CAPABILITY_IAM`. Do not add `CAPABILITY_NAMED_IAM` unless a later change gives a role or policy an explicit name. The capability flag does not authorize execution; the execution gate still applies.
 
 ## Execution gate
 
@@ -408,9 +600,10 @@ This is a future procedure, not evidence of a deployment or transfer. Keep the o
 
 ## Logs and retention
 
-- Do not paste raw logs or sample log lines into Git, tickets, or chat.
-- The log bucket is private, requires TLS, and uses SSE-S3.
-- Log delivery and `LogPrefix` are deferred to a later work package.
+- Standard logging v2 and its field selection are specified in [WP06](#wp06-standard-logging-v2). Delivery and log objects do not exist yet.
+- Do not paste raw logs, object keys, or sample lines into Git, tickets, or chat. Logs contain IP addresses, referrers that can include query strings, and user agents.
+- The log bucket is private, requires TLS, uses SSE-S3, and has no versioning.
+- Read logs only with a separate read-only identity. The deployment role has no log access.
 - Default retention: 7 days for noncurrent content versions and 365 days for logs. Changing either value needs operator approval.
 
 ## Rollback and cleanup
@@ -454,15 +647,21 @@ Limits: drift detection covers only the resource types and properties that Cloud
 | WP05-02 guide update | Docs only | `git diff --check`. No new AWS or DNS calls. |
 | AWS and production discovery | Observed, read-only | Explicit `default` profile, absent stack, foundation template validation, ACM, IAM OIDC, legacy CloudFront alias holder, and GitHub Pages DNS and HTTP. See discovery above. |
 | WP05 CloudFront | Implemented in the template, not deployed or tested live | At `4618e5b3e`, all 13 tests, pinned `cfn-lint`, and AWS CloudFormation `validate-template` in `us-east-1` passed. These checks did not create a stack or test the distribution, routing, or redirects live. |
+| WP06/WP07 guide update | Docs only | `git diff --check`; `bash -n` on the retrieval snippets; Polars run on synthetic gzip JSONL with asserted counts. No AWS calls, no log data, and no GitHub changes. The template changes for WP06/WP07 are not in this worktree; verify the parameter, resources, and `DeployRoleArn` against this guide when they land. |
 | Change set, execution, stack policy, termination protection, alias transfer and reconciliation | Not run. Needs approval. | Steps listed above |
 | ACM DNS validation | Not run. Needs approval. | Steps listed above |
-| Traffic DNS, log delivery, OIDC and uploader IAM, budgets, PR CI | Deferred beyond WP05 | No changes made |
+| Log delivery, retrieval, and live schema | Not run. Needs approval and traffic. | Design above. No log objects exist. |
+| OIDC deployment role and trust policy | Specified, not applied | Design above. Live assume and negative tests are deferred to WP08. |
+| Traffic DNS, uploader workflow and GitHub variables, budgets, PR CI | Deferred beyond WP07 | No changes made |
 
-The existing AWS resources in discovery are not migration resources. None of the new controls have been deployed by this work. This guide does not claim that WP09 or any later work package is complete.
+The existing AWS resources in discovery are not migration resources. None of the new controls have been deployed by this work. This guide does not claim that the WP06/WP07 template changes are applied, or that WP08 or any later work package is complete.
 
 ## Open items
 
 - Confirm the account and approve a short-lived profile for changes. The `default` profile was verified for read-only discovery only.
+- Confirm the delivered key layout, JSON schema, and compression from the first approved delivery before relying on the local commands.
+- Reconcile any service-added log delivery bucket policy statement through a reviewed change set.
+- Run the OIDC negative trust and policy tests in WP08 before a live workflow.
 - Confirm the Porkbun TTLs and export the full zone, including MX and TXT records, before WP11.
 - Resolve the [WP05 `www` redirect and CAA gates](#wp05-cloudfront-design) before enabling `www`.
 - Define a cost budget. Cost budgeting is deferred.

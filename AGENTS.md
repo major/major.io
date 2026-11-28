@@ -25,10 +25,13 @@
 - PaperMod CSS overrides belong in `assets/css/extended/`; current overrides define local fonts, show cover images on tag pages, and widen `--main-width` to `840px`.
 
 ## AWS migration (`infrastructure/`)
-- Partial and not applied. Do not apply the partial template. Read-only discovery on 2026-11-28 found no `major-io` stack and confirmed that GitHub Pages, not Cloudflare, serves production. The old CloudFront distribution holds `major.io` but does not serve production traffic.
+- Partial and not applied. Do not apply the partial template. Read-only discovery on 2026-11-28 found no `major-io` stack and confirmed that GitHub Pages, not Cloudflare, serves production. The old CloudFront distribution holds `major.io` but does not serve production traffic. WP06 and WP07 are specified in the guide; their template changes are not applied.
 - Region: `us-east-1` only. Guide: `docs/aws-hosting.md`. Baseline: `docs/aws-hosting-baseline.md`.
 - WP05 plans CloudFront with a private regional S3 REST origin and OAC. Stage with `AttachSiteAliases=false` and `IncludeWww=false` only after approval. Test the generated hostname first. Do not delete the old distribution. The same-account apex alias transfer needs its own approval, followed by a reviewed CloudFormation change set to declare the alias. Traffic DNS stays behind the separate WP11 gate.
-- Reuse the existing GitHub OIDC provider in later IAM work. Do not reuse the existing apex-only ACM certificate without separate approval.
+- WP06 specifies CloudFront standard logging v2 to the private log bucket: JSON, S3 delivery, explicit `cloudfront/` prefix with Hive date partitions, no legacy logging, and no CloudWatch log group. No delivery exists yet. Never commit raw logs; they contain IP addresses and referrers that can include query strings. Read the log bucket only with a separate read-only identity.
+- WP07 specifies a GitHub OIDC deployment role. Pass the existing provider ARN as `ExistingGitHubOidcProviderArn`; do not create a duplicate. Trust is `repo:major/major.io:ref:refs/heads/main` with audience `sts.amazonaws.com`, and there is no GitHub environment by default. The role has no `RoleName`, so change sets need `--capabilities CAPABILITY_IAM`, not `CAPABILITY_NAMED_IAM`. It may only list and write content objects, delete content objects, and invalidate. It has no log, IAM, CloudFormation, versioning, or content-read access.
+- Keep CloudFormation operator, deployment, and log-reading identities separate. Run negative trust and policy tests in WP08 before a live workflow.
+- Do not reuse the existing apex-only ACM certificate without separate approval.
 - Local checks (no AWS calls; run from the repo root):
   - `uv run --no-project --python 3.13 --with-requirements infrastructure/requirements-dev.txt cfn-lint -r us-east-1 -t infrastructure/template.yaml`
   - `PYTHONDONTWRITEBYTECODE=1 uv run --no-project --python 3.13 --with-requirements infrastructure/requirements-dev.txt python -m unittest discover -s infrastructure/tests -v`
