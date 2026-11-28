@@ -1,10 +1,10 @@
 # AWS hosting operator guide
 
-> **Status: partial and not applied.** WP02 to WP04 built the local foundation. This guide records read-only discovery and describes the WP05 CloudFront design and future staging procedure. No new stack or distribution has been deployed or tested live. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
+> **Status: partial and not applied.** WP02 to WP04 built the local foundation. WP05 adds the CloudFront configuration to the template. This guide records read-only discovery and describes the design and future staging procedure. No new stack or distribution has been deployed or tested live. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
 
 | Item | Value |
 |---|---|
-| Status | Local foundation, read-only discovery, and the WP05 plan. No migration resources applied. |
+| Status | Local foundation and WP05 template implementation, plus read-only discovery. No migration resources applied. |
 | Production ready | No |
 | Region | `us-east-1` only |
 | Live site | GitHub Pages, unchanged. An existing CloudFront distribution holds the apex alias but does not serve production traffic. |
@@ -26,7 +26,7 @@
 | Name | Type | Default | Rule |
 |---|---|---|---|
 | `DomainName` | String | None (required) | Lower-case DNS name with at least one dot, such as `major.io`. Maximum 64 characters. ACM limits the common name to 64 octets. |
-| `IncludeWww` | String | `"false"` | `"true"` adds `www.<DomainName>` to the certificate and, in WP05, to CloudFront only if `AttachSiteAliases` is also `"true"`. Keep `"false"` for staging and the apex transfer. Before setting `"true"`, the effective CAA must permit an Amazon CA and the operator must authorize it. |
+| `IncludeWww` | String | `"false"` | `"true"` adds `www.<DomainName>` to the certificate and, in WP05, to CloudFront only if `AttachSiteAliases` is also `"true"`. Keep `"false"` for staging and the apex transfer. See the [`www` redirect and CAA gates](#wp05-cloudfront-design) before setting `"true"`. |
 | `AttachSiteAliases` (WP05) | String | `"false"` | `"false"` creates the target distribution without site aliases. `"true"` declares the apex alias and, only if `IncludeWww` is `"true"`, the `www` alias. For this migration, do not set `"true"` until the approved apex transfer succeeds. |
 | `ContentNoncurrentRetentionDays` | Number | `7` | Days to keep noncurrent content versions. Minimum 1. Changing it needs operator approval. |
 | `LogRetentionDays` | Number | `365` | Days to keep log objects. Minimum 1. Changing it needs operator approval. |
@@ -39,7 +39,7 @@ The example has no secrets. If your real overrides are sensitive, keep them out 
 
 Outputs appear only after the stack reaches `CREATE_COMPLETE` or `UPDATE_COMPLETE`. The stack does not complete until the certificate is `ISSUED`, so do not rely on outputs during the ACM step.
 
-These output names are from the foundation. WP05 staging also needs the target distribution ID and generated CloudFront hostname. Use the completed stack outputs when available; do not guess their keys or values.
+For WP05 staging, read `DistributionId` and `DistributionDomainName` from the completed stack.
 
 | Output | Value |
 |---|---|
@@ -47,6 +47,8 @@ These output names are from the foundation. WP05 staging also needs the target d
 | `LogBucketName` | Bucket that stores log objects |
 | `CertificateArn` | ACM certificate ARN. Validate it with DNS records outside the stack. |
 | `DeploymentRegion` | Region where the stack ran |
+| `DistributionId` | Target CloudFront distribution ID |
+| `DistributionDomainName` | Generated CloudFront hostname for staging |
 
 Retrieve them after completion:
 
@@ -75,11 +77,13 @@ Notes:
 
 - CloudFront reads from the private content bucket's regional S3 REST endpoint, not an S3 website endpoint. Origin Access Control (OAC) signs the origin requests. The bucket policy grants CloudFront `s3:GetObject` for the target distribution only. Keep S3 public access blocked.
 - Viewers use `GET` and `HEAD`; HTTP redirects to HTTPS. Enable gzip and Brotli compression for eligible responses. The cache key uses the object path and the normalized `Accept-Encoding` for compression variants, not cookies, query strings, or other viewer headers. This does not remove query strings from viewer redirects.
+- On the shared distribution, CloudFront's `redirect-to-https` viewer protocol policy runs before the viewer-request function canonicalizes the host. With `www` enabled, `http://www.major.io/` therefore takes two hops: first to `https://www.major.io/`, then to `https://major.io/`. The [current GitHub Pages baseline](aws-hosting-baseline.md#live-http-baseline) redirects directly to `https://major.io/` in one hop.
+- Keep `IncludeWww="false"` until the operator explicitly accepts the two-hop difference or chooses another design, and the [CAA gate](#caa-check-before-any-www-name) is met. Before enabling `www` for public traffic, verify the actual HTTP `Location` chain in an approved staging check and confirm it matches the accepted design.
 - Map origin `403` and `404` responses to Hugo's `/404.html` with HTTP status `404`. A private S3 origin can return `403` for a missing key. This mapping also hides real origin permission failures from viewers. If a known uploaded page returns `404`, check that the object exists and verify the OAC and bucket policy before concluding it is missing.
 - Preserve Hugo's directory index routes for both extensionless and dotted slugs, and leave direct asset paths intact. Do not assume any dot makes a path a file. Preserve slash redirects and their query strings as shown in the [HTTP baseline](aws-hosting-baseline.md#live-http-baseline).
 - Keep the baseline RSS copy at `public/feed/index.xml`: `/feed/` serves that object and `/index.xml` still works. Do not infer `/feed/rss` or `/feed/atom` redirects from `static/_redirects`; GitHub Pages returns `404` for them.
 
-These are planned behaviors, not live CloudFront results.
+These are expected behaviors of the template, not live CloudFront results.
 
 ## Local checks (no AWS calls)
 
@@ -94,6 +98,8 @@ PYTHONDONTWRITEBYTECODE=1 uv run --no-project --python 3.13 --with-requirements 
 ```
 
 Foundation run on 2026-11-28, about 3:27 PM America/Chicago: `cfn-lint` exited 0 and all six tests passed. These results do not cover WP05.
+
+WP05 verification at `4618e5b3e`: pinned `cfn-lint` passed and all 13 tests passed. See the evidence ledger for the separate AWS template validation result.
 
 ## AWS operator rules
 
@@ -121,7 +127,7 @@ These observations are from prior read-only checks, not a new deployment or live
 | Check | Observed result |
 |---|---|
 | AWS identity | The explicitly selected `default` profile returned a valid STS identity. |
-| CloudFormation | Stack `major-io` did not exist in `us-east-1`. `validate-template` passed for the foundation at `2c5620d71`, not for a WP05 template. |
+| CloudFormation | Stack `major-io` did not exist in `us-east-1`. This discovery run validated the foundation template at `2c5620d71`. See the evidence ledger for the later WP05 validation. |
 | IAM OIDC | One existing GitHub OIDC provider. Reuse it in the later OIDC work rather than creating a duplicate. |
 | ACM | One `ISSUED`, in-use certificate for `major.io` only in `us-east-1`. Discovery does not grant reuse; do not reuse it without separate approval. |
 | CloudFront | The existing standard distribution `E2CVUP8JO07HJ2` was enabled and `Deployed`. It held `major.io` only and used a legacy S3 website origin. |
@@ -217,7 +223,7 @@ Do not execute a change set unless all of these are true:
 - The identity and region checks passed just before execution.
 - The operator accepts the manual ACM DNS validation step below.
 - For the first CREATE, `AttachSiteAliases` and `IncludeWww` are both `"false"`. An UPDATE that sets `AttachSiteAliases` to `"true"` must follow the approved alias transfer below.
-- The parameters are confirmed. Before `IncludeWww` is `"true"`, the effective CAA must permit an Amazon CA and the operator must authorize it. Keep `"false"` while CAA blocks issuance.
+- The parameters are confirmed. Before `IncludeWww` is `"true"`, meet the [WP05 `www` redirect and CAA gates](#wp05-cloudfront-design) and obtain operator authorization.
 
 Execute with the default rollback. Never pass `--disable-rollback`:
 
@@ -379,12 +385,12 @@ Rules:
 This is a future procedure, not evidence of a deployment or transfer. Keep the old distribution `E2CVUP8JO07HJ2` intact. Do not delete it or remove its alias to free the name.
 
 1. Only after the later execution gate and separate approvals, create the target distribution with `AttachSiteAliases="false"` and `IncludeWww="false"`. Wait for `Deployed` and verify that it has no site aliases. Leave public traffic DNS unchanged.
-2. Once test content is available, test the generated CloudFront hostname first. Check HTTPS, `GET` and `HEAD`, a known page and asset, slash redirects for extensionless and dotted slugs, `/feed/`, and a missing path that must return the Hugo `404`. Check compression on an eligible asset and confirm that anonymous direct S3 access is denied. Stop if the checks fail.
+2. Once test content is available, test the generated CloudFront hostname from `DistributionDomainName` first. Check HTTPS, `GET` and `HEAD`, a known page and asset, slash redirects for extensionless and dotted slugs, `/feed/`, and a missing path that must return the Hugo `404`. Check compression on an eligible asset and confirm that anonymous direct S3 access is denied. Stop if the checks fail.
 3. Before requesting transfer approval, recheck that both distributions are standard and in the same account, the old one still holds `major.io`, and the target is deployed with an attached certificate that covers `major.io`. Use the new stack certificate, not the old one. Follow [AWS CloudFront alternate domain name move options](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/alternate-domain-names-move-options.html). This same-account transfer does not require moving public traffic DNS first.
 4. With separate approval for the exact apex transfer, verify the AWS identity and region again, then use AWS CLI v2 `update-domain-association` with the **target** distribution ID and a fresh ETag from that target. If the ETag lookup fails or a transfer precondition fails, stop and recheck instead of retrying blindly.
 
    ```bash
-   TARGET_DISTRIBUTION_ID="<target distribution ID from the completed stack>"
+   TARGET_DISTRIBUTION_ID="<DistributionId output from the completed stack>"
    TARGET_ETAG="$(aws cloudfront get-distribution --region "$REGION" \
      --id "$TARGET_DISTRIBUTION_ID" --query 'ETag' --output text)"
    # 🛑 Verify the target and its ETag before running the separately approved transfer.
@@ -397,7 +403,7 @@ This is a future procedure, not evidence of a deployment or transfer. Keep the o
 ## Traffic and cutover (deferred to WP11)
 
 - Neither WP05 nor the alias transfer authorizes a traffic DNS change. Keep the GitHub Pages `A`, `AAAA`, and `www` CNAME records as they are until the separate WP11 approval.
-- For the approved WP11 apex change, use an apex ALIAS with a blank Host and the verified target CloudFront hostname. Leave `www` unchanged unless its certificate, alias, and traffic DNS changes are separately approved and the CAA gate is met.
+- For the approved WP11 apex change, use an apex ALIAS with a blank Host and the verified target CloudFront hostname. Leave `www` unchanged unless its certificate, alias, and traffic DNS changes are separately approved and the [WP05 `www` redirect and CAA gates](#wp05-cloudfront-design) are met.
 - Before any routing change, export the full Porkbun zone and confirm the TTLs. Use the rollback values in the baseline.
 
 ## Logs and retention
@@ -445,9 +451,9 @@ Limits: drift detection covers only the resource types and properties that Cloud
 |---|---|---|
 | WP01 external baseline | Observed | [aws-hosting-baseline.md](aws-hosting-baseline.md): GitHub Pages is live, DNS and HTTP checks, build recipe reran end to end |
 | WP02 to WP04 local foundation | Local validation only | `cfn-lint` exit 0. Six unittest tests passed. The parameters example has no automated test. |
-| This guide update | Docs only | Bash syntax checks only. No new AWS or DNS calls. |
+| WP05-02 guide update | Docs only | `git diff --check`. No new AWS or DNS calls. |
 | AWS and production discovery | Observed, read-only | Explicit `default` profile, absent stack, foundation template validation, ACM, IAM OIDC, legacy CloudFront alias holder, and GitHub Pages DNS and HTTP. See discovery above. |
-| WP05 CloudFront | Planned, not live verified | Private origin, cache and routing design, alias-free staging, and transfer procedure above. |
+| WP05 CloudFront | Implemented in the template, not deployed or tested live | At `4618e5b3e`, all 13 tests, pinned `cfn-lint`, and AWS CloudFormation `validate-template` in `us-east-1` passed. These checks did not create a stack or test the distribution, routing, or redirects live. |
 | Change set, execution, stack policy, termination protection, alias transfer and reconciliation | Not run. Needs approval. | Steps listed above |
 | ACM DNS validation | Not run. Needs approval. | Steps listed above |
 | Traffic DNS, log delivery, OIDC and uploader IAM, budgets, PR CI | Deferred beyond WP05 | No changes made |
@@ -458,7 +464,7 @@ The existing AWS resources in discovery are not migration resources. None of the
 
 - Confirm the account and approve a short-lived profile for changes. The `default` profile was verified for read-only discovery only.
 - Confirm the Porkbun TTLs and export the full zone, including MX and TXT records, before WP11.
-- Before `IncludeWww` is ever `"true"`, the effective CAA must permit an Amazon CA and the operator must authorize it. Keep `"false"` while CAA blocks issuance.
+- Resolve the [WP05 `www` redirect and CAA gates](#wp05-cloudfront-design) before enabling `www`.
 - Define a cost budget. Cost budgeting is deferred.
 - Decide on an ignore rule for real parameter files if one is ever kept in the repository. `.gitignore` does not change in WP05.
 - Confirm the GitHub Pages scheduled run time in the Actions history (see the baseline).
