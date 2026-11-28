@@ -37,8 +37,8 @@ Parameters:
     Type: String
     Description: >-
       ARN of the existing GitHub OIDC provider, or CREATE to create one with this stack. The provider
-      must allow audience sts.amazonaws.com. Example files use the synthetic 000000000000 account;
-      replace it with the real provider ARN before deploying.
+      must allow audience sts.amazonaws.com. Example files use the invalid sentinel
+      REPLACE_WITH_EXISTING_GITHUB_PROVIDER_ARN; replace it with the real provider ARN before deploying.
     MinLength: 4
     MaxLength: 2048
     AllowedPattern: '^(CREATE|arn:aws:iam::[0-9]{12}:oidc-provider/token\.actions\.githubusercontent\.com)$'
@@ -410,6 +410,9 @@ Resources:
   GitHubOidcProvider:
     Type: AWS::IAM::OIDCProvider
     Condition: CreateGitHubOidcProviderCondition
+    # 🛡️ Keep the shared provider when the condition switches or the stack is removed.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       Url: https://token.actions.githubusercontent.com
       ClientIdList:

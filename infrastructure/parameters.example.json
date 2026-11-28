@@ -21,6 +21,6 @@
   },
   {
     "ParameterKey": "ExistingGitHubOidcProviderArn",
-    "ParameterValue": "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
+    "ParameterValue": "REPLACE_WITH_EXISTING_GITHUB_PROVIDER_ARN"
   }
 ]
