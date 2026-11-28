@@ -1,0 +1,18 @@
+[
+  {
+    "ParameterKey": "DomainName",
+    "ParameterValue": "major.io"
+  },
+  {
+    "ParameterKey": "IncludeWww",
+    "ParameterValue": "false"
+  },
+  {
+    "ParameterKey": "ContentNoncurrentRetentionDays",
+    "ParameterValue": "7"
+  },
+  {
+    "ParameterKey": "LogRetentionDays",
+    "ParameterValue": "365"
+  }
+]

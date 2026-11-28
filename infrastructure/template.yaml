@@ -1,0 +1,159 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Foundation for the major.io static site (content bucket, log bucket, and TLS certificate).
+
+Parameters:
+  DomainName:
+    Type: String
+    Description: Lower-case concrete DNS name for the site, for example major.io.
+    MinLength: 3
+    MaxLength: 64
+    AllowedPattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
+    ConstraintDescription: Must be a lower-case DNS name with at least one dot, up to 64 characters including periods, such as major.io.
+  IncludeWww:
+    Type: String
+    Description: Add www.DomainName as a certificate name when set to true.
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+  ContentNoncurrentRetentionDays:
+    Type: Number
+    Description: Days to keep noncurrent content object versions.
+    Default: 7
+    MinValue: 1
+  LogRetentionDays:
+    Type: Number
+    Description: Days to keep log objects before they expire.
+    Default: 365
+    MinValue: 1
+
+Conditions:
+  IncludeWwwCondition: !Equals [!Ref IncludeWww, "true"]
+
+Resources:
+  ContentBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          # 🗑️ Noncurrent versions expire on their own rule.
+          - Id: ExpireNoncurrentVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: !Ref ContentNoncurrentRetentionDays
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+          # 🧹 Delete-marker cleanup stays in its own rule, separate from version expiration.
+          - Id: RemoveExpiredDeleteMarkers
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+  ContentBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ContentBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyCleartextRequests
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt ContentBucket.Arn
+              - !Sub "${ContentBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  LogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireLogObjects
+            Status: Enabled
+            ExpirationInDays: !Ref LogRetentionDays
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+  LogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyCleartextRequests
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt LogBucket.Arn
+              - !Sub "${LogBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  SiteCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref DomainName
+      SubjectAlternativeNames: !If
+        - IncludeWwwCondition
+        - - !Sub "www.${DomainName}"
+        - !Ref AWS::NoValue
+      ValidationMethod: DNS
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+Outputs:
+  ContentBucketName:
+    Description: Bucket that stores the built static site.
+    Value: !Ref ContentBucket
+  LogBucketName:
+    Description: Bucket that stores log objects.
+    Value: !Ref LogBucket
+  CertificateArn:
+    Description: ACM certificate ARN for the site (validate with DNS records outside this stack).
+    Value: !Ref SiteCertificate
+  DeploymentRegion:
+    Description: AWS region where this stack was deployed.
+    Value: !Ref AWS::Region
