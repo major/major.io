@@ -258,6 +258,7 @@ process.stdout.write(JSON.stringify(requests.map(request => handler({request})))
             "/posts/page/2",
             "/tags/linux/page/2",
             "/posts",
+            "/categories",
         )
         events = [request(uri, PREVIEW_HOST, MULTI_QUERY) for uri in paths]
         for uri, result in zip(paths, self.run_viewer(events), strict=True):
