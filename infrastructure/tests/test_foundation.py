@@ -101,7 +101,7 @@ class FoundationTemplateTests(unittest.TestCase):
         )
 
     def test_bucket_policies_deny_cleartext_on_bucket_and_objects(self):
-        """Each bucket has one policy that denies non-TLS requests to the bucket and its objects only."""
+        """Each bucket has one deny for non-TLS requests to the bucket and its objects only."""
         resources = load_template()["Resources"]
         policy_types = sorted(name for name, res in resources.items() if res["Type"] == "AWS::S3::BucketPolicy")
         self.assertEqual(policy_types, ["ContentBucketPolicy", "LogBucketPolicy"])
@@ -110,8 +110,12 @@ class FoundationTemplateTests(unittest.TestCase):
             with self.subTest(policy=policy_name):
                 policy = resources[policy_name]["Properties"]
                 self.assertEqual(policy["Bucket"], {"Ref": bucket})
+                statements = policy["PolicyDocument"]["Statement"]
+                if bucket == "ContentBucket":
+                    # 🔒 The routing suite checks the one added origin access grant.
+                    statements = [statement for statement in statements if statement["Effect"] != "Allow"]
                 self.assertEqual(
-                    policy["PolicyDocument"]["Statement"],
+                    statements,
                     [
                         {
                             "Sid": "DenyCleartextRequests",
