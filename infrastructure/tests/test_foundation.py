@@ -111,11 +111,10 @@ class FoundationTemplateTests(unittest.TestCase):
                 policy = resources[policy_name]["Properties"]
                 self.assertEqual(policy["Bucket"], {"Ref": bucket})
                 statements = policy["PolicyDocument"]["Statement"]
-                if bucket == "ContentBucket":
-                    # 🔒 The routing suite checks the one added origin access grant.
-                    statements = [statement for statement in statements if statement["Effect"] != "Allow"]
+                # 🔒 Service grants are checked by the security suite; every bucket keeps this one deny.
+                denies = [statement for statement in statements if statement["Effect"] == "Deny"]
                 self.assertEqual(
-                    statements,
+                    denies,
                     [
                         {
                             "Sid": "DenyCleartextRequests",
@@ -129,6 +128,9 @@ class FoundationTemplateTests(unittest.TestCase):
                             "Condition": {"Bool": {"aws:SecureTransport": "false"}},
                         }
                     ],
+                )
+                self.assertTrue(
+                    all(statement["Effect"] == "Allow" for statement in statements if statement["Effect"] != "Deny")
                 )
 
     def test_stack_policy_prevents_bucket_replacement_and_removal(self):

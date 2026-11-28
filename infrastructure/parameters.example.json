@@ -18,5 +18,9 @@
   {
     "ParameterKey": "LogRetentionDays",
     "ParameterValue": "365"
+  },
+  {
+    "ParameterKey": "ExistingGitHubOidcProviderArn",
+    "ParameterValue": "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
   }
 ]
