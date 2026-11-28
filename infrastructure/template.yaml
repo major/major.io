@@ -33,6 +33,18 @@ Parameters:
     Description: Days to keep log objects before they expire.
     Default: 365
     MinValue: 1
+  ExistingGitHubOidcProviderArn:
+    Type: String
+    Description: >-
+      ARN of the existing GitHub OIDC provider, or CREATE to create one with this stack. The provider
+      must allow audience sts.amazonaws.com. Example files use the synthetic 000000000000 account;
+      replace it with the real provider ARN before deploying.
+    MinLength: 4
+    MaxLength: 2048
+    AllowedPattern: '^(CREATE|arn:aws:iam::[0-9]{12}:oidc-provider/token\.actions\.githubusercontent\.com)$'
+    ConstraintDescription: >-
+      Must be CREATE or an IAM OIDC provider ARN for token.actions.githubusercontent.com with a
+      12-digit account number.
 
 Conditions:
   IncludeWwwCondition: !Equals [!Ref IncludeWww, "true"]
@@ -40,6 +52,7 @@ Conditions:
   AttachWwwAliasCondition: !And
     - !Condition AttachSiteAliasesCondition
     - !Condition IncludeWwwCondition
+  CreateGitHubOidcProviderCondition: !Equals [!Ref ExistingGitHubOidcProviderArn, "CREATE"]
 
 Resources:
   ContentBucket:
@@ -150,6 +163,31 @@ Resources:
             Condition:
               Bool:
                 aws:SecureTransport: "false"
+          # 🪣 The delivery service checks bucket ownership before writing.
+          - Sid: AWSLogsDeliveryAclCheck
+            Effect: Allow
+            Principal:
+              Service: delivery.logs.amazonaws.com
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt LogBucket.Arn
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+          # ✍️ Writes stay under cloudfront/ and use the bucket-owner ACL.
+          - Sid: AWSLogsDeliveryWrite
+            Effect: Allow
+            Principal:
+              Service: delivery.logs.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub "${LogBucket.Arn}/cloudfront/*"
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+                s3:x-amz-acl: bucket-owner-full-control
+              ArnLike:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
 
   SiteCertificate:
     Type: AWS::CertificateManager::Certificate
@@ -316,6 +354,123 @@ Resources:
             ResponseCode: 404
             ResponsePagePath: /404.html
 
+  SiteLogDeliverySource:
+    Type: AWS::Logs::DeliverySource
+    Properties:
+      Name: !Sub "${SiteDistribution}-logs-source"
+      ResourceArn: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
+      LogType: ACCESS_LOGS
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+  SiteLogDeliveryDestination:
+    Type: AWS::Logs::DeliveryDestination
+    Properties:
+      Name: !Sub "${SiteDistribution}-logs-destination"
+      DestinationResourceArn: !Sub "${LogBucket.Arn}/cloudfront"
+      OutputFormat: json
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+  SiteLogDelivery:
+    Type: AWS::Logs::Delivery
+    # 🪣 Delivery starts only after the bucket policy allows the prefix.
+    DependsOn: LogBucketPolicy
+    Properties:
+      DeliverySourceName: !Ref SiteLogDeliverySource
+      DeliveryDestinationArn: !GetAtt SiteLogDeliveryDestination.Arn
+      S3EnableHiveCompatiblePath: true
+      S3SuffixPath: "/{yyyy}/{MM}/{dd}"
+      RecordFields:
+        - date
+        - time
+        - c-ip
+        - c-country
+        - asn
+        - x-host-header
+        - cs-uri-stem
+        - cs-method
+        - cs(User-Agent)
+        - cs(Referer)
+        - sc-status
+        - sc-bytes
+        - x-edge-result-type
+        - x-edge-location
+        - time-taken
+        - x-edge-request-id
+        - cs-protocol
+        - cs-protocol-version
+        - ssl-protocol
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateGitHubOidcProviderCondition
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowGitHubMainDeploys
+            Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateGitHubOidcProviderCondition
+                - !Ref GitHubOidcProvider
+                - !Ref ExistingGitHubOidcProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: "repo:major/major.io:ref:refs/heads/main"
+      Policies:
+        - PolicyName: DeploySite
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListContentBucket
+                Effect: Allow
+                Action:
+                  - s3:GetBucketLocation
+                  - s3:ListBucket
+                Resource: !GetAtt ContentBucket.Arn
+              - Sid: WriteSiteObjects
+                Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                  - s3:PutObject
+                Resource: !Sub "${ContentBucket.Arn}/*"
+              # 🔐 s3deploy always sends an ACL, so restrict it to the owner-full-control value.
+              - Sid: SetObjectOwnerAcl
+                Effect: Allow
+                Action: s3:PutObjectAcl
+                Resource: !Sub "${ContentBucket.Arn}/*"
+                Condition:
+                  StringEquals:
+                    s3:x-amz-acl: bucket-owner-full-control
+              - Sid: InvalidateSiteDistribution
+                Effect: Allow
+                Action:
+                  - cloudfront:CreateInvalidation
+                  - cloudfront:GetInvalidation
+                Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
+      Tags:
+        - Key: Project
+          Value: !Ref AWS::StackName
+
 Outputs:
   ContentBucketName:
     Description: Bucket that stores the built static site.
@@ -343,3 +498,9 @@ Outputs:
     Condition: AttachWwwAliasCondition
     Description: CloudFront hostname for the www DNS record.
     Value: !GetAtt SiteDistribution.DomainName
+  LogPrefix:
+    Description: S3 key prefix for CloudFront standard logs (v2).
+    Value: cloudfront/
+  DeployRoleArn:
+    Description: IAM role that GitHub Actions assumes to deploy the site.
+    Value: !GetAtt DeployRole.Arn
