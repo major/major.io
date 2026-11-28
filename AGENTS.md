@@ -10,7 +10,7 @@
 - Production build command, also used by PR CI (the Hugo versions differ; see the Hugo bullets above): `HUGO_ENVIRONMENT=production HUGO_ENV=production hugo --gc --minify`.
 - If only the downloaded CI binary is available, CI runs `./hugo --gc --minify` after fetching the `hugo_extended_*` archive. For Hugo 0.170.0 and later, that name is a legacy alias for the single edition.
 - Cloudflare Pages uses `sh scripts/build-cloudflare.sh`; it downloads the `hugo_extended_*` archive for the version in `.hugo-version`, uses `CF_PAGES_URL` as `--baseURL` when present, and writes `public/`.
-- There is no site test, lint, pre-commit, Makefile, justfile, or Taskfile suite. Verify content and theme changes with a Hugo build. The `infrastructure/` checks are listed under AWS foundation below.
+- There is no site test, lint, pre-commit, Makefile, justfile, or Taskfile suite. Verify content and theme changes with a Hugo build. The `infrastructure/` checks are listed under AWS migration below.
 
 ## Build and deploy gotchas
 - GitHub Pages deploys daily at 6:17 AM Eastern using `timezone: America/New_York` in `.github/workflows/github_pages.yml`; GitHub can delay scheduled runs.
@@ -24,14 +24,16 @@
 - `layouts/partials/extend_head.html` preloads local fonts from `static/fonts/`.
 - PaperMod CSS overrides belong in `assets/css/extended/`; current overrides define local fonts, show cover images on tag pages, and widen `--main-width` to `840px`.
 
-## AWS foundation (`infrastructure/`)
-- Partial and not applied. The foundation is not production ready. Do not apply the partial template. The live site stays on GitHub Pages.
+## AWS migration (`infrastructure/`)
+- Partial and not applied. Do not apply the partial template. Read-only discovery on 2026-11-28 found no `major-io` stack and confirmed that GitHub Pages, not Cloudflare, serves production. The old CloudFront distribution holds `major.io` but does not serve production traffic.
 - Region: `us-east-1` only. Guide: `docs/aws-hosting.md`. Baseline: `docs/aws-hosting-baseline.md`.
+- WP05 plans CloudFront with a private regional S3 REST origin and OAC. Stage with `AttachSiteAliases=false` and `IncludeWww=false` only after approval. Test the generated hostname first. Do not delete the old distribution. The same-account apex alias transfer needs its own approval, followed by a reviewed CloudFormation change set to declare the alias. Traffic DNS stays behind the separate WP11 gate.
+- Reuse the existing GitHub OIDC provider in later IAM work. Do not reuse the existing apex-only ACM certificate without separate approval.
 - Local checks (no AWS calls; run from the repo root):
   - `uv run --no-project --python 3.13 --with-requirements infrastructure/requirements-dev.txt cfn-lint -r us-east-1 -t infrastructure/template.yaml`
   - `PYTHONDONTWRITEBYTECODE=1 uv run --no-project --python 3.13 --with-requirements infrastructure/requirements-dev.txt python -m unittest discover -s infrastructure/tests -v`
-- Operator approval: use only an approved, short-lived AWS CLI v2 profile that the operator chooses. Verify the STS identity and region before every mutation. Get explicit operator approval for each change set, execution, stack policy, termination protection, ACM validation record, and DNS change.
-- Keep real parameter overrides out of Git when they are sensitive.
+- Operator approval: use only an approved, short-lived AWS CLI v2 profile. Discovery verified the explicit `default` profile but did not approve it for changes. Verify the STS identity and region before every mutation. Get explicit operator approval for each change set, execution, stack policy, termination protection, ACM validation record, alias transfer, and DNS change.
+- Keep AWS account IDs, ARNs, secrets, and sensitive parameter overrides out of Git.
 
 ## Maintenance rules
 - Update this `AGENTS.md` in the same change whenever substantial site architecture, build, deploy, theme override, content layout, or workflow behavior changes.
