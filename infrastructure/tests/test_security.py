@@ -1,9 +1,17 @@
 """Security checks for CloudFront log delivery and the GitHub deploy role."""
 
+import json
 import re
 import unittest
+from pathlib import Path
 
-from test_foundation import PUBLIC_ACCESS_BLOCK, load_template
+import yaml
+
+from test_foundation import INFRA_DIR, PUBLIC_ACCESS_BLOCK, load_template
+
+REPO_DIR = INFRA_DIR.parent
+PARAMETERS_EXAMPLE_PATH = INFRA_DIR / "parameters.example.json"
+GITHUB_PAGES_WORKFLOW_PATH = REPO_DIR / ".github" / "workflows" / "github_pages.yml"
 
 PROJECT_TAGS = [{"Key": "Project", "Value": {"Ref": "AWS::StackName"}}]
 DISTRIBUTION_ARN = {
@@ -35,9 +43,10 @@ LOG_FIELDS = [
 ]
 GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_SUBJECT = "repo:major/major.io:ref:refs/heads/main"
-PLACEHOLDER_PROVIDER = (
-    "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
+SYNTHETIC_PROVIDER = (
+    "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
 )
+REPLACE_SENTINEL = "REPLACE_WITH_EXISTING_GITHUB_PROVIDER_ARN"
 
 
 def only(template, resource_type):
@@ -224,14 +233,17 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(parameter["Type"], "String")
         self.assertNotIn("Default", parameter)
         self.assertIn("CREATE", parameter["Description"])
+        self.assertIn(REPLACE_SENTINEL, parameter["Description"])
+        self.assertNotIn("000000000000", parameter["Description"])
 
         pattern = parameter["AllowedPattern"]
-        for accepted in ("CREATE", PLACEHOLDER_PROVIDER):
+        for accepted in ("CREATE", SYNTHETIC_PROVIDER):
             with self.subTest(value=accepted):
                 self.assertIsNotNone(re.fullmatch(pattern, accepted))
         for rejected in (
             "create",
             "",
+            REPLACE_SENTINEL,
             "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com/evil",
             "arn:aws:iam::123:oidc-provider/token.actions.githubusercontent.com",
             "arn:aws:iam::123456789012:oidc-provider/token.actions.github.com",
@@ -241,8 +253,19 @@ class SecurityTests(unittest.TestCase):
             with self.subTest(value=rejected):
                 self.assertIsNone(re.fullmatch(pattern, rejected))
 
+        example_values = {
+            item["ParameterKey"]: item["ParameterValue"]
+            for item in json.loads(PARAMETERS_EXAMPLE_PATH.read_text(encoding="utf-8"))
+        }
+        checked_in = example_values["ExistingGitHubOidcProviderArn"]
+        self.assertEqual(checked_in, REPLACE_SENTINEL)
+        self.assertIsNone(re.fullmatch(pattern, checked_in))
+        self.assertIsNotNone(re.fullmatch(pattern, SYNTHETIC_PROVIDER))
+
         provider_name, provider = only(self.template, "AWS::IAM::OIDCProvider")
         self.assertEqual(provider["Condition"], "CreateGitHubOidcProviderCondition")
+        self.assertEqual(provider["DeletionPolicy"], "Retain")
+        self.assertEqual(provider["UpdateReplacePolicy"], "Retain")
         self.assertEqual(provider["Properties"]["Url"], GITHUB_ISSUER)
         self.assertEqual(provider["Properties"]["ClientIdList"], ["sts.amazonaws.com"])
         self.assertEqual(provider["Properties"]["Tags"], PROJECT_TAGS)
@@ -268,9 +291,9 @@ class SecurityTests(unittest.TestCase):
         existing = resolve(
             self.template,
             principal,
-            {"ExistingGitHubOidcProviderArn": PLACEHOLDER_PROVIDER},
+            {"ExistingGitHubOidcProviderArn": SYNTHETIC_PROVIDER},
         )
-        self.assertEqual(existing, PLACEHOLDER_PROVIDER)
+        self.assertEqual(existing, SYNTHETIC_PROVIDER)
 
         unconditioned = [
             name
@@ -365,10 +388,57 @@ class SecurityTests(unittest.TestCase):
                 "cloudfront:GetInvalidation",
             },
         )
+        # 🔐 No external IAM policy attaches to the role beyond the inline grants above.
+        external_policies = [
+            name
+            for name, resource in self.resources.items()
+            if resource["Type"]
+            in ("AWS::IAM::Policy", "AWS::IAM::RolePolicy", "AWS::IAM::ManagedPolicy")
+        ]
+        self.assertEqual(external_policies, [])
+
         self.assertEqual(
             self.template["Outputs"]["DeployRoleArn"]["Value"],
             {"Fn::GetAtt": ["DeployRole", "Arn"]},
         )
+
+    def test_pages_workflow_effective_permissions(self):
+        """Build is read-only and only the Pages deploy job can write and mint OIDC tokens."""
+        workflow = yaml.safe_load(GITHUB_PAGES_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        workflow_permissions = workflow.get("permissions") or {}
+        self.assertNotIsInstance(workflow_permissions, str)
+        self.assertEqual(
+            [scope for scope, access in workflow_permissions.items() if access != "read"],
+            [],
+        )
+
+        jobs = workflow["jobs"]
+        # 🚧 This workflow only builds and publishes Pages; the AWS deploy job belongs in WP08's workflow.
+        self.assertEqual(set(jobs), {"build", "deploy"})
+        expected = {
+            "build": {"contents": "read", "pages": "read"},
+            "deploy": {"pages": "write", "id-token": "write"},
+        }
+        for name, permissions in expected.items():
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name].get("permissions"), permissions)
+
+        # 🔒 Every job states its own scopes; no job inherits writes from workflow defaults.
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                self.assertIn("permissions", job)
+
+        # 🔑 OIDC tokens must stay bound to the github-pages environment, and only deploy mints them.
+        token_jobs = [
+            name
+            for name, job in jobs.items()
+            if isinstance(job.get("permissions"), dict)
+            and job["permissions"].get("id-token") == "write"
+        ]
+        self.assertEqual(token_jobs, ["deploy"])
+        for name in token_jobs:
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]["environment"]["name"], "github-pages")
 
 
 if __name__ == "__main__":
