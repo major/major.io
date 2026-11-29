@@ -74,7 +74,8 @@ jobs:
           if result.returncode == 0:
               raise SystemExit(f"{case}: STS unexpectedly issued credentials")
           error = re.fullmatch(
-              rb"\s*(?:aws: \[ERROR\]: )?An error occurred \(([^)\r\n]+)\) when calling the AssumeRoleWithWebIdentity operation: ([^\r\n]+)\s*",
+              rb"\s*(?:aws: \[ERROR\]: )?An error occurred \((AccessDenied|InvalidIdentityToken)\)"
+              rb" when calling the AssumeRoleWithWebIdentity operation(?: \(reached max retries: 0\))?: ([^\r\n]+)\s*",
               result.stderr,
           )
           if not error or not (
@@ -82,6 +83,10 @@ jobs:
               or (case == "wrong audience" and error[1] == b"InvalidIdentityToken"
                   and error[2] == b"Incorrect token audience")
           ):
-              raise SystemExit(f"{case}: STS did not return the expected denial")
+              code = error[1].decode("ascii") if error else "unrecognized"
+              raise SystemExit(
+                  f"{case}: STS did not return the expected denial "
+                  f"(CLI exit {result.returncode}, AWS error: {code})"
+              )
           print(f"{case}: STS returned the expected {error[1].decode()} denial")
           PY
