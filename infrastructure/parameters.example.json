@@ -22,17 +22,5 @@
   {
     "ParameterKey": "ExistingGitHubOidcProviderArn",
     "ParameterValue": "REPLACE_WITH_EXISTING_GITHUB_PROVIDER_ARN"
-  },
-  {
-    "ParameterKey": "BudgetAlertEmail",
-    "ParameterValue": "REPLACE_WITH_BUDGET_ALERT_EMAIL"
-  },
-  {
-    "ParameterKey": "BudgetLowerThresholdUsd",
-    "ParameterValue": "5"
-  },
-  {
-    "ParameterKey": "BudgetUpperThresholdUsd",
-    "ParameterValue": "10"
   }
 ]

@@ -1,7 +1,6 @@
 """Static checks for the major.io AWS foundation template and stack policy."""
 
 import json
-import re
 import unittest
 from pathlib import Path
 
@@ -30,58 +29,21 @@ def load_template() -> dict:
 class FoundationTemplateTests(unittest.TestCase):
     """Checks the declarative contract of the foundation template."""
 
-    def test_monthly_budget_alerts(self):
-        """Use two absolute alerts on actual monthly account-wide USD costs."""
+    def test_existing_account_budget_stays_external(self):
+        """Keep the account budget outside the foundation and its overrides."""
         template = load_template()
-        budgets = [
-            resource for resource in template["Resources"].values()
-            if resource["Type"] == "AWS::Budgets::Budget"
-        ]
-        self.assertEqual(len(budgets), 1)
-        self.assertNotIn("Condition", budgets[0])
-        props = budgets[0]["Properties"]
-        budget = props["Budget"]
-        self.assertEqual(budget["BudgetType"], "COST")
-        self.assertEqual(budget["TimeUnit"], "MONTHLY")
-        self.assertEqual(budget["BudgetLimit"], {"Amount": {"Ref": "BudgetUpperThresholdUsd"}, "Unit": "USD"})
-        self.assertFalse(budget.get("CostFilters"))
-        self.assertFalse(budget.get("FilterExpression"))
-        self.assertNotIn("BillingViewArn", budget)
-
-        params = template["Parameters"]
-        email = params["BudgetAlertEmail"]
-        self.assertEqual(email["Type"], "String")
-        self.assertNotIn("Default", email)
-        self.assertIsNone(re.fullmatch(email["AllowedPattern"], ""))
-        alerts = props["NotificationsWithSubscribers"]
-        self.assertEqual(len(alerts), 2)
-        for name, default in (("BudgetLowerThresholdUsd", 5), ("BudgetUpperThresholdUsd", 10)):
-            with self.subTest(parameter=name):
-                self.assertEqual(params[name]["Type"], "Number")
-                self.assertEqual(params[name]["Default"], default)
-                self.assertIn(
-                    {
-                        "Notification": {
-                            "ComparisonOperator": "GREATER_THAN",
-                            "NotificationType": "ACTUAL",
-                            "Threshold": {"Ref": name},
-                            "ThresholdType": "ABSOLUTE_VALUE",
-                        },
-                        "Subscribers": [{"Address": {"Ref": "BudgetAlertEmail"}, "SubscriptionType": "EMAIL"}],
-                    },
-                    alerts,
-                )
-
-    def test_budget_parameter_example(self):
-        """Show both proposed thresholds without supplying a deployable email."""
         entries = json.loads(PARAMETERS_EXAMPLE_PATH.read_text(encoding="utf-8"))
-        params = {entry["ParameterKey"]: entry["ParameterValue"] for entry in entries}
-        self.assertEqual(params.get("BudgetLowerThresholdUsd"), "5")
-        self.assertEqual(params.get("BudgetUpperThresholdUsd"), "10")
-        self.assertEqual(params.get("BudgetAlertEmail"), "REPLACE_WITH_BUDGET_ALERT_EMAIL")
-        pattern = load_template()["Parameters"]["BudgetAlertEmail"]["AllowedPattern"]
-        self.assertIsNone(re.fullmatch(pattern, params["BudgetAlertEmail"]))
-        self.assertIsNotNone(re.fullmatch(pattern, "billing+alerts@example.org"))
+
+        with self.subTest(surface="resources"):
+            self.assertNotIn(
+                "AWS::Budgets::Budget", {resource["Type"] for resource in template["Resources"].values()}
+            )
+        for surface, keys in (
+            ("parameters", template["Parameters"]),
+            ("example overrides", [entry["ParameterKey"] for entry in entries]),
+        ):
+            with self.subTest(surface=surface):
+                self.assertEqual([key for key in keys if "budget" in key.lower()], [])
 
     def test_buckets_are_private_and_retained(self):
         """Both buckets block public access, enforce bucket owner, use SSE-S3, and retain on delete or replace."""
