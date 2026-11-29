@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Smoke-check the built site and the homepage's uncompressed resource budget."""
+from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -45,12 +46,14 @@ class Page(HTMLParser):
         self.frames = []
         self.h1_texts = []
         self.in_h1 = False
+        self.starts = []
         self.feed(html)
     def handle_starttag(self, tag, attrs):
         if tag == 'h1':
             self.h1_texts.append('')
             self.in_h1 = True
         a = dict(attrs)
+        self.starts.append((tag, a))
         self.has_srcset |= 'srcset' in a
         if tag == 'iframe':
             self.frames.append(a)
@@ -80,6 +83,40 @@ class Page(HTMLParser):
         """Collect text inside the current h1, including inline markup."""
         if self.in_h1:
             self.h1_texts[-1] += data
+
+
+def check_nested_post_toc():
+    """Check the responsive TOCs, nesting, targets, and disclosure placement."""
+    html = (ROOT / 'p/poor-charlies-almanac/index.html').read_text()
+    page = Page(html)
+    assert html.count('On this page') == 2, 'Eligible post needs both TOC views'
+    disclosure = re.search(r'<details\b([^>]*)><summary>On this page</summary>(.*?)</details>', html, re.S)
+    assert disclosure and not re.search(r'\bopen\b', disclosure[1]), 'TOC disclosure must start closed'
+    intro = html.index('I recently finished reading')
+    assert intro < disclosure.start() and re.match(
+        r'\s*<h1\b[^>]*\bid=["\']?what-made-charlie-different\b', html[disclosure.end():]
+    ), 'Disclosure must sit between the introduction and the first section'
+    ids = Counter(attrs['id'] for _, attrs in page.starts if 'id' in attrs)
+    tocs = re.findall(r'<nav\b[^>]*>(.*?)</nav>', html, re.S)
+    tocs = [toc for toc in tocs if '#what-made-charlie-different' in toc]
+    assert len(tocs) == 2, 'Both TOCs must link to the first heading'
+    for toc in tocs:
+        assert re.search(r'href=["\']?#my-takeaways["\']?>[^<]*</a>\s*<ul>\s*<li>\s*<a href=["\']?#learn-constantly["\']?>', toc), (
+            'TOC must nest Learn constantly under My takeaways'
+        )
+        for link in Page(toc).links:
+            assert link.startswith('#') and ids[unquote(link[1:])] == 1, f'Invalid TOC target: {link}'
+    assert all(count == 1 for count in ids.values()), 'TOC views must not introduce duplicate IDs'
+
+
+def check_short_post_has_no_toc():
+    """Keep the no-heading Dune talk free of either TOC view."""
+    html = (ROOT / 'p/ai-fears-dune-themed-talk/index.html').read_text()
+    assert 'On this page' not in html and 'TableOfContents' not in html, 'Short post has a TOC'
+
+
+check_short_post_has_no_toc()
+check_nested_post_toc()
 
 for name in ['index.html', 'posts/index.html', 'tags/index.html', 'archives/index.html', 'cv/index.html', 'p/on-token-budgets/index.html', '404.html']:
     path = ROOT / name

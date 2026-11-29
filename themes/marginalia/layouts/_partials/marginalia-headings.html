@@ -1,0 +1,9 @@
+{{- /* 🧭 Flatten the fragment tree in document order, skipping placeholder levels. */ -}}
+{{- $headings := slice -}}
+{{- range . -}}
+  {{- if .ID -}}
+    {{- $headings = $headings | append . -}}
+  {{- end -}}
+  {{- $headings = $headings | append (partial "marginalia-headings.html" .Headings) -}}
+{{- end -}}
+{{- return $headings -}}

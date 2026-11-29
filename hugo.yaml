@@ -58,7 +58,6 @@ theme: marginalia
 
 params:
   subtitle: "A social nerd writing about everything"
-  toc: false # Posts can opt in with toc: true.
   toctitle: "Table of Contents"
   author:
     name: "Major Hayden"

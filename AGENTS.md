@@ -22,6 +22,7 @@
 ## Custom theme surface
 - `layouts/rss.xml` emits full post content in `<description>`; retain existing feeds and aliases.
 - `themes/marginalia/` owns the HTML, CSS, and theme-switching script. Legacy Terminal CSS and head partials are unreferenced; do not load old web fonts.
+- Posts with at least two Markdown headings at levels 1 through 4 get an automatic table of contents unless they set `toc: false`. It appears in a right rail on wide screens without narrowing the article, and in a collapsed disclosure before the first section on narrower screens. Non-post pages still opt in with `toc: true`.
 - Marginalia self-hosts only regular Latin Source Serif 4 from `@fontsource/source-serif-4@5.3.1` and a regular Latin Iosevka subset from `@fontsource/iosevka@5.3.0` for monospace. Keep their licenses alongside them, use CSS-relative URLs with `font-display: swap`, and do not preload them. See the theme README for the subset command.
 - Keep homepage HTML and referenced local assets, counting each font once, below 100,000 bytes uncompressed. Combined fonts may use at most 40,000 bytes. Use a browser to verify both color schemes and mobile layout; the smoke check is not a network waterfall test.
 

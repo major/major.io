@@ -1,11 +1,34 @@
 {{ define "main" }}
-<article>
+{{ $post := eq .Section "posts" }}
+{{ $content := .Content }}
+{{ $rail := "" }}
+{{ if and $post (ne .Params.toc false) }}
+  {{ $toc := .TableOfContents }}
+  {{/* 🔢 Count the entries Hugo actually includes, not skipped heading levels. */}}
+  {{ if ge (len (findRE `<li><a href="#` $toc 2)) 2 }}
+    {{ $headings := partial "marginalia-headings.html" .Fragments.Headings }}
+    {{ $first := index $headings 0 }}
+    {{ $id := printf ` id="%s"` (htmlEscape $first.ID) }}
+    {{ range findRE (printf `<h%d\s[^>]*>` $first.Level) $content }}
+      {{ if in . $id }}
+        {{/* 📍 Insert at the matched heading without moving any enclosing HTML. */}}
+        {{ $toc = replace $toc ` id="TableOfContents"` "" 1 }}
+        {{ $rail = printf `<aside class="post-toc-rail"><p>On this page</p>%s</aside>` $toc }}
+        {{ $disclosure := printf `<details class="toc post-toc-inline"><summary>On this page</summary>%s</details>` $toc }}
+        {{ $content = replace $content . (print $disclosure .) 1 | safeHTML }}
+        {{ break }}
+      {{ end }}
+    {{ end }}
+  {{ end }}
+{{ end }}
+<article{{ if $rail }} class="has-post-toc"{{ end }}>
   <header class="article-header">
     {{ if and (eq .Section "posts") (not .Date.IsZero) }}{{ partial "marginalia-date.html" . }}{{ end }}
     <h1>{{ .Title }}</h1>
   </header>
-  {{ if and .Params.toc .TableOfContents }}<details class="toc"><summary>{{ site.Params.toctitle | default "Table of contents" }}</summary>{{ .TableOfContents }}</details>{{ end }}
-  <div class="prose">{{ .Content }}</div>
+  {{ with $rail }}{{ . | safeHTML }}{{ end }}
+  {{ if and (not $post) .Params.toc .TableOfContents }}<details class="toc"><summary>{{ site.Params.toctitle | default "Table of contents" }}</summary>{{ .TableOfContents }}</details>{{ end }}
+  <div class="prose">{{ $content }}</div>
   {{ with .GetTerms "tags" }}<footer class="post-tags"><span class="muted">Topics:</span> {{ range . }}<a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a> {{ end }}</footer>{{ end }}
 </article>
 {{ end }}
