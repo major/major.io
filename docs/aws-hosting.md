@@ -1,15 +1,15 @@
 # AWS hosting operator guide
 
-> **Status: partial and not applied.** WP02 to WP04 built the local foundation. WP05 adds the CloudFront configuration to the template. WP06 and WP07 specify log delivery and the GitHub OIDC deployment role; their template changes land with those work packages. This guide records read-only discovery and describes the design and future staging procedure. No new stack or distribution has been deployed or tested live, and no log delivery exists yet. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
+> **Status: partial and not applied.** WP02 to WP04 built the local foundation. WP05 adds the CloudFront configuration to the template. WP06 and WP07 specify log delivery and the GitHub OIDC deployment role; their template changes land with those work packages. WP08 adds the local AWS uploader, config, helper, and a manual preview workflow. No new stack or distribution has been deployed or tested live, no CI workflow has run, no AWS upload has happened, and no log delivery exists yet. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
 
 | Item | Value |
 |---|---|
-| Status | Local foundation and WP05 template implementation; WP06/WP07 design; read-only discovery. No migration resources applied. |
+| Status | Local foundation and WP05 template implementation; WP06/WP07 design; WP08 local uploader and preview workflow; read-only discovery. No migration resources applied. |
 | Production ready | No |
 | Region | `us-east-1` only |
 | Live site | GitHub Pages, unchanged. An existing CloudFront distribution holds the apex alias but does not serve production traffic. |
 | Baseline | [aws-hosting-baseline.md](aws-hosting-baseline.md) |
-| Deferred beyond WP07 | Traffic DNS (WP11), s3deploy and GitHub Actions plus live OIDC assume tests (WP08), cost budgeting, PR CI |
+| Deferred beyond WP07 | Traffic DNS (WP11), live WP08 upload and OIDC assume tests, cost budgeting, PR CI |
 
 ## Foundation files (WP02 to WP04)
 
@@ -244,8 +244,8 @@ The role has no `RoleName`, so CloudFormation generates the name. Its change set
 | Scope | Actions | Notes |
 |---|---|---|
 | Content bucket | `s3:ListBucket`, `s3:GetBucketLocation` | Bucket ARN only. |
-| Content objects | `s3:PutObject`, `s3:PutObjectAcl`, `s3:DeleteObject` | `.../*` in the content bucket only. |
-| Distribution | `cloudfront:CreateInvalidation`, `cloudfront:GetInvalidation` | Target distribution ARN only. |
+| Content objects | `s3:PutObject`, `s3:PutObjectAcl`, `s3:DeleteObject` | Allow scoped to `.../*` in the content bucket; all three actions are unconditionally denied by `PreviewOnlyDeny` during preview. |
+| Distribution | `cloudfront:CreateInvalidation`, `cloudfront:GetInvalidation` | Allow scoped to the target distribution; `CreateInvalidation` is unconditionally denied by `PreviewOnlyDeny` during preview. |
 
 Why `s3:PutObjectAcl`: pinned s3deploy v2.16.0 sends `x-amz-acl: bucket-owner-full-control` (`lib/s3.go:134`). The bucket stays `BucketOwnerEnforced`; this ACL grants no public access.
 
@@ -256,7 +256,7 @@ Excluded on purpose: `s3:GetObject`, all log bucket actions, `s3:DeleteObjectVer
 | Job | Identity | Allowed |
 |---|---|---|
 | CloudFormation operator | Approved short-lived human profile | Change sets, stack updates, stack policy, termination protection |
-| Deployment | GitHub OIDC deployment role | Content upload, content delete, and invalidation only |
+| Deployment | GitHub OIDC deployment role | Preview reads only: `PreviewOnlyDeny` blocks content writes, deletes, ACL changes, and invalidation creation even if `-try` is accidentally omitted. Live requires a separately approved CloudFormation change set to remove the deny. |
 | Log reading | Separate read-only profile or role | `ListBucket` and `GetObject` on the log bucket prefix only |
 
 Never reuse one identity for two jobs. The deployment role must not read logs, change infrastructure, or read content objects back.
@@ -268,12 +268,140 @@ Before any live workflow, require all of these to fail:
 - Assume the role from a pull request subject, a fork, another repository, or a non-`main` branch.
 - Assume the role with a different audience.
 - Read a log object, list the log bucket, get a content object, update the distribution, change the stack, or touch IAM with the deployment role.
+- While `PreviewOnlyDeny` is in place, verify it blocks content uploads, ACL changes, deletes, and new invalidations regardless of CLI flags. Do not bypass the deny with another identity.
 
 The template review and static tests only show the intended policy. Real workflow and `sts:AssumeRoleWithWebIdentity` tests are deferred to WP08 and need operator approval. Do not run them from a docs change.
 
 ### Repository variables (no secrets)
 
 After the stack completes, set these repository variables, not secrets: `AWS_DEPLOY_ROLE_ARN` (from `DeployRoleArn`), `AWS_REGION`, `AWS_CONTENT_BUCKET`, and `AWS_CLOUDFRONT_DISTRIBUTION_ID`. This docs change does not modify GitHub, and WP08 owns the workflow. Do not store static AWS keys.
+
+## WP08 s3deploy and GitHub Actions
+
+Status: implemented locally, not live verified. No CI workflow run, AWS upload, invalidation, or OIDC assume test has happened. WP07 negative trust and policy tests must pass before the first live deployment.
+
+### Files and safety defaults
+
+| Path | Purpose |
+|---|---|
+| `.github/workflows/deploy-aws.yml` | Manual dispatch on `main` only, with separate jobs. Hugo builds without AWS credentials or an OIDC token; the preview job alone has `id-token: write` and consumes the site as data. Actions are pinned by SHA. `aws-production` serializes runs without canceling one in progress. |
+| `scripts/deploy-aws.sh` | `--mode validate` checks the artifact locally; preview is the default and uses `-try`. Live runs preflight, upload, and postflight before creating one `/*` invalidation. |
+| `.s3deploy.aws.yml` | AWS uploader config: `public/`, `us-east-1`, gzip off, `bucket-owner-full-control`, `max-delete: 256`, hidden-path exclusion, and first-match cache routes. |
+| `infrastructure/tests/test_aws_deploy.py` | Offline tests for guards, preview, live ordering, failures, cache routes, and workflow invariants. |
+
+The helper selects `.s3deploy.aws.yml` explicitly. GitHub Pages remains unchanged.
+
+Build a fresh `public/` tree. The build job runs `--mode validate` before packaging; the preview helper checks the tree again after download. Validation rejects symlinks and special files, requires nonempty `index.html`, `404.html`, `sitemap.xml`, `index.xml`, and `feed/index.xml`, and counts at least 1,000 eligible files. Only visible regular files qualify. Hidden paths are omitted from both the artifact and the upload, including `.well-known/webfinger`.
+
+### Repository variables (after approval)
+
+Create these in GitHub only after the stack completes and the operator approves. Read them from stack outputs, not guesses. Store variables, never secrets, and never static AWS keys.
+
+| Variable | Source output | Value |
+|---|---|---|
+| `AWS_DEPLOY_ROLE_ARN` | `DeployRoleArn` | Deployment role assumed through OIDC |
+| `AWS_REGION` | `DeploymentRegion` | `us-east-1` |
+| `AWS_CONTENT_BUCKET` | `ContentBucketName` | Private content bucket |
+| `AWS_CLOUDFRONT_DISTRIBUTION_ID` | `DistributionId` | Target distribution for the wildcard invalidation |
+
+```bash
+aws --profile "${APPROVED_OPERATOR_PROFILE:?Set the approved CloudFormation profile}" \
+  cloudformation describe-stacks --region us-east-1 --stack-name major-io \
+  --query 'Stacks[0].Outputs' --output table
+```
+
+### Pin the CLI and build locally
+
+From the repository root in a clean checkout, use one Bash session for the following blocks. This example downloads and verifies the same Linux x86-64 s3deploy archive as CI and tells the helper to use that exact binary:
+
+```bash
+set -euo pipefail
+tool_dir=$(mktemp -d)
+trap 'rm -rf -- "$tool_dir"' EXIT
+archive=s3deploy_2.16.0_linux-amd64.tar.gz
+digest=66ea2e9fe04b28784899c9d76c3813ffcd39ae602cc3933b205daa23a553f6dc
+curl --fail --silent --show-error --location \
+  --output "$tool_dir/$archive" \
+  "https://github.com/bep/s3deploy/releases/download/v2.16.0/$archive"
+printf '%s  %s\n' "$digest" "$tool_dir/$archive" | sha256sum --check --strict -
+tar -xzf "$tool_dir/$archive" -C "$tool_dir" s3deploy
+export S3DEPLOY_BIN="$tool_dir/s3deploy"
+```
+
+Use Hugo `0.170.1`, the current `.hugo-version` pin. Build with the same settings as CI and make the RSS compatibility copy:
+
+```bash
+HUGO_VERSION=$(cat .hugo-version)
+[[ $(hugo version) =~ ^hugo[[:space:]]v${HUGO_VERSION//./\\.}(-[[:xdigit:]]{7,40})?([+[:space:]]|$) ]]
+HUGO_ENVIRONMENT=production HUGO_ENV=production \
+  hugo --gc --minify --cleanDestinationDir --baseURL "https://major.io/"
+mkdir -p public/feed
+cp public/index.xml public/feed/index.xml
+scripts/deploy-aws.sh --mode validate
+```
+
+### Temporary credentials and preview
+
+Use only an operator-approved, short-lived CLI v2 profile in a clean credential environment. Set `APPROVED_AWS_PROFILE`, `APPROVED_AWS_ACCOUNT`, and `APPROVED_AWS_CALLER_ARN` to the approved profile, account, and exact STS caller ARN. Set the target variables from the verified stack outputs. Run this check before preview and repeat it immediately before any live mutation:
+
+```bash
+set -euo pipefail
+export AWS_PROFILE="${APPROVED_AWS_PROFILE:?Set the approved AWS profile}"
+export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
+expected_identity="${APPROVED_AWS_ACCOUNT:?Set the approved account}"$'\t'"${APPROVED_AWS_CALLER_ARN:?Set the approved caller ARN}"
+identity=$(aws sts get-caller-identity --region "$AWS_REGION" \
+  --query '[Account, Arn]' --output text)
+[[ $identity == "$expected_identity" ]]
+export AWS_CONTENT_BUCKET="${AWS_CONTENT_BUCKET:?Set the ContentBucketName output}"
+export AWS_CLOUDFRONT_DISTRIBUTION_ID="${AWS_CLOUDFRONT_DISTRIBUTION_ID:?Set the DistributionId output}"
+```
+
+Preview is the default. It passes `-try` and reports what would change. The role's temporary `PreviewOnlyDeny` unconditionally blocks S3 writes, ACL changes, deletes, and new CloudFront invalidations even if `-try` is accidentally omitted.
+
+```bash
+scripts/deploy-aws.sh
+```
+
+Do not add `-force`, `-distribution-id`, or static keys to preview.
+
+### Authorization and serialized live releases
+
+Before the first live run, complete the WP07 negative tests and use a separately approved CloudFormation change set to remove `PreviewOnlyDeny`. Do not bypass it with another identity. The workflow stays fixed to preview until a separate review approves enabling live mode.
+
+A local live run and a CI live run need separate approvals. Do not overlap them or start a second local release. CI uses `aws-production` concurrency with `cancel-in-progress: false`; local operators must enforce the same serialization. Never cancel an in-flight release.
+
+```bash
+# 🚀 Only after deny removal, explicit run approval, and a fresh identity check.
+scripts/deploy-aws.sh --mode live
+```
+
+S3 sync is not atomic: uploads and deletes are interleaved while readers can see the bucket. Hashed asset names make one build's assets immutable for cache purposes, but the uploader deletes objects absent from the new build. Prior hashed assets are therefore not a rollback store. Content bucket versioning keeps noncurrent versions for the retention window, but the deployment role cannot read or restore them. Roll back by redeploying the previous known-good Git revision with the same pinned tooling and invalidating `/*`.
+
+### Deletes, verification, and invalidation
+
+`max-delete: 256` truncates a larger delete set instead of failing. The helper's preflight `-try` checks that the plan covers every eligible file and halts before writes if more than 256 deletes are pending. After upload, a second `-try` requires zero pending uploads or deletes and a skip count equal to the eligible file count. This verifies content and key convergence as reported by s3deploy, not metadata. Do not loop uploads to clear the cap or raise it without review.
+
+On success, the helper creates exactly one explicit `/*` invalidation. Capture its ID and, if release verification needs it, wait for completion:
+
+```bash
+aws cloudfront wait invalidation-completed \
+  --distribution-id "$AWS_CLOUDFRONT_DISTRIBUTION_ID" --id "<Invalidation.Id>"
+```
+
+If the upload, verification, or invalidation fails, the helper exits nonzero and does not invalidate after a failed upload or verification. A failed invalidation means the release is uploaded but stale at the edge; fix it before announcing success.
+
+### Metadata-only changes
+
+s3deploy can skip objects with unchanged content even when their metadata differs. For an approved one-off correction, separately review a temporary helper change that adds `-force` only to the mutating upload invocation. Keep both `-try` passes, key-count and deletion-cap checks, tree validation, and release serialization intact. Run the helper through the normal live approval and authorization gates. Expect a full re-upload. Do not add `-force` to the workflow or use raw upload or invalidation commands. Verify the actual headers with an authorized read identity, not by granting content reads to the deployment role. Do not announce success based on postflight alone.
+
+### Do not weaken security to make an upload pass
+
+An AccessDenied or ACL error is a signal to review the role, bucket ownership, and config. Do not enable public ACLs, public bucket access, ACL-based public reads, `s3:*`, content-read or version-delete permissions, or static keys to make a release succeed. Keep the CloudFormation operator, deployment, and log-reading identities separate.
+
+### Local evidence so far
+
+The checksum-verified s3deploy v2.16.0 release ran against Moto on loopback with 1,000 eligible objects and a fake invalidation command. Preview made no mutations; the sync skipped unchanged objects, updated a changed object, deleted a removed object, and excluded WebFinger. Metadata-only changes required `-force`. Offline tests exercise the helper's failure guards. No AWS account, CI runner, or CloudFront edge was involved.
 
 ## Local checks (no AWS calls)
 
@@ -638,7 +766,7 @@ aws cloudformation describe-stack-resource-drifts --region "$REGION" --stack-nam
 
 Limits: drift detection covers only the resource types and properties that CloudFormation supports. `NOT_CHECKED` means the resource was not checked. A clean result does not prove that the stack matches the template.
 
-## Evidence ledger (as of 2026-11-28)
+## Evidence ledger (as of 2026-11-29)
 
 | Area | Status | Evidence |
 |---|---|---|
@@ -651,17 +779,21 @@ Limits: drift detection covers only the resource types and properties that Cloud
 | Change set, execution, stack policy, termination protection, alias transfer and reconciliation | Not run. Needs approval. | Steps listed above |
 | ACM DNS validation | Not run. Needs approval. | Steps listed above |
 | Log delivery, retrieval, and live schema | Not run. Needs approval and traffic. | Design above. No log objects exist. |
-| OIDC deployment role and trust policy | Specified, not applied | Design above. Live assume and negative tests are deferred to WP08. |
-| Traffic DNS, uploader workflow and GitHub variables, budgets, PR CI | Deferred beyond WP07 | No changes made |
+| WP08 uploader and workflow | Local implementation and tests only | See WP08 local evidence. No CI workflow run, live AWS upload, real CloudFront invalidation, or OIDC assume test. |
+| OIDC deployment role and trust policy | Specified, not applied | Design above. Live assume and negative tests remain before the first live WP08 deployment. |
+| Traffic DNS and GitHub variables | Deferred beyond WP07 | No GitHub variables set and no traffic DNS change. |
+| Budgets and PR CI | Deferred | No changes made |
 
-The existing AWS resources in discovery are not migration resources. None of the new controls have been deployed by this work. This guide does not claim that the WP06/WP07 template changes are applied, or that WP08 or any later work package is complete.
+The existing AWS resources in discovery are not migration resources. None of the new controls have been deployed by this work. This guide does not claim that the WP06/WP07 template changes are applied, or that the WP08 uploader or any later work package has run in CI or against live AWS.
 
 ## Open items
 
 - Confirm the account and approve a short-lived profile for changes. The `default` profile was verified for read-only discovery only.
 - Confirm the delivered key layout, JSON schema, and compression from the first approved delivery before relying on the local commands.
 - Reconcile any service-added log delivery bucket policy statement through a reviewed change set.
-- Run the OIDC negative trust and policy tests in WP08 before a live workflow.
+- Run the OIDC negative trust and policy tests before the first live WP08 deployment.
+- Approve the WP08 repository variables and a CI preview. Keep the workflow fixed to preview until separate review.
+- Verify the deployment role's temporary `PreviewOnlyDeny` blocks mutations even without `-try`. Before approving live, remove the deny through a separately approved CloudFormation change set. Do not bypass it.
 - Confirm the Porkbun TTLs and export the full zone, including MX and TXT records, before WP11.
 - Resolve the [WP05 `www` redirect and CAA gates](#wp05-cloudfront-design) before enabling `www`.
 - Define a cost budget. Cost budgeting is deferred.
