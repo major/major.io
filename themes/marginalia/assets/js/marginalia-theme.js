@@ -1,36 +1,26 @@
 (() => {
   const key = 'marginalia-theme';
   const root = document.documentElement;
-  const media = matchMedia('(prefers-color-scheme: dark)');
-  const controls = document.getElementById('theme-controls');
-  const toggle = document.getElementById('theme-toggle');
-  const reset = document.getElementById('theme-reset');
-  const current = () => root.dataset.theme || (media.matches ? 'dark' : 'light');
-  function update() {
-    const next = current() === 'dark' ? 'light' : 'dark';
-    toggle.textContent = next === 'light' ? '☀ Light' : '☾ Dark';
-    toggle.setAttribute('aria-label', `Switch to ${next} mode`);
-    reset.hidden = !root.dataset.theme;
-    reset.setAttribute('aria-label', 'Follow system appearance');
-  }
+  const select = document.getElementById('theme-select');
+
+  /** Apply a manual theme or let CSS follow the system preference. */
   function apply(value) {
     if (value === 'light' || value === 'dark') root.dataset.theme = value;
     else delete root.dataset.theme;
-    update();
+    select.value = root.dataset.theme || 'system';
   }
-  function save(value) {
+
+  select.addEventListener('change', () => {
+    const value = select.value;
     apply(value);
     try {
-      if (value) localStorage.setItem(key, value);
-      else localStorage.removeItem(key);
+      if (value === 'system') localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
     } catch {}
-  }
-  toggle.addEventListener('click', () => save(current() === 'dark' ? 'light' : 'dark'));
-  reset.addEventListener('click', () => save(null));
-  media.addEventListener('change', update);
+  });
   window.addEventListener('storage', e => {
     if (e.key === key || e.key === null) apply(e.newValue);
   });
-  update();
-  controls.hidden = false;
+  apply(root.dataset.theme);
+  select.hidden = false;
 })();

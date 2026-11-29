@@ -43,6 +43,7 @@ class Page(HTMLParser):
         self.has_srcset = False
         self.links = []
         self.ids = set()
+        self.theme_selects = []
         self.frames = []
         self.h1_texts = []
         self.in_h1 = False
@@ -54,6 +55,8 @@ class Page(HTMLParser):
             self.in_h1 = True
         a = dict(attrs)
         self.starts.append((tag, a))
+        if tag == 'select' and a.get('id') == 'theme-select':
+            self.theme_selects.append(a)
         self.has_srcset |= 'srcset' in a
         if tag == 'iframe':
             self.frames.append(a)
@@ -121,7 +124,12 @@ check_nested_post_toc()
 for name in ['index.html', 'posts/index.html', 'tags/index.html', 'archives/index.html', 'cv/index.html', 'p/on-token-budgets/index.html', '404.html']:
     path = ROOT / name
     page = Page(path.read_text())
-    assert {'main', 'theme-toggle', 'theme-reset'} <= page.ids, f'Missing theme elements: {name}'
+    assert 'main' in page.ids, f'Missing main content: {name}'
+    assert len(page.theme_selects) == 1, f'Expected one native theme select: {name}'
+    theme_select = page.theme_selects[0]
+    assert theme_select.get('aria-label') and 'hidden' in theme_select, (
+        f'Theme select must have an accessible name and start hidden: {name}'
+    )
     assert any('marginalia' in r and r.endswith('.css') for r in page.resources), name
 
 talk = Page((ROOT / 'p/ai-fears-dune-themed-talk/index.html').read_text())

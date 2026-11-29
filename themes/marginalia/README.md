@@ -1,6 +1,6 @@
 # Marginalia
 
-A local Hugo theme for major.io. Warm parchment and graphite, restrained green links, serif prose, system sans navigation, and monospace code. No external font requests or frameworks. The system color scheme works without JavaScript; the small inline script allows a persistent manual override and a return to automatic mode.
+A local Hugo theme for major.io. Warm parchment and graphite, restrained green links, serif prose, system sans navigation, and monospace code. No external font requests or frameworks. The system color scheme works without JavaScript. With JavaScript, the header's Color theme select offers System, Light, and Dark. Manual choices persist; choosing System clears the override.
 
 ## Preview and verify
 
@@ -12,7 +12,7 @@ HUGO_ENVIRONMENT=production HUGO_ENV=production hugo --gc --minify
 python3 scripts/check-marginalia.py
 ```
 
-Review the homepage, pagination, a long technical article, a post containing tables or images, tags, archives, CV, RSS, and old aliases. Test a narrow viewport, keyboard navigation, browser dark preference, manual switching, persistence after reload, Auto reset, and disabled JavaScript. Compare generated paths and RSS contents against a clean pre-change build. Test the cold-cache homepage with browser Network tools; the smoke test measures local referenced assets, not a full browser waterfall. Image-heavy articles may exceed 100 KB; legacy raw HTML can still request external resources. YouTube shortcodes show a local placeholder that loads the privacy-enhanced player only when activated. The separate watch link works without JavaScript and remains available in full-content RSS and when embeds are blocked.
+Review the homepage, pagination, a long technical article, a post containing tables or images, tags, archives, CV, RSS, and old aliases. Test keyboard navigation, browser dark preference, manual switching, persistence after reload, System reset, and disabled JavaScript. At a narrow viewport, verify the header does not change height when switching themes. Compare generated paths and RSS contents against a clean pre-change build. Test the cold-cache homepage with browser Network tools; the smoke test measures local referenced assets, not a full browser waterfall. Image-heavy articles may exceed 100 KB; legacy raw HTML can still request external resources. YouTube shortcodes show a local placeholder that loads the privacy-enhanced player only when activated. The separate watch link works without JavaScript and remains available in full-content RSS and when embeds are blocked.
 
 Marginalia self-hosts regular Latin Source Serif 4 and a regular Latin Iosevka subset (both 400 normal), with `font-display: swap`, CSS-relative URLs, and no preload. The [Source Serif 4 WOFF2](static/fonts/source-serif-4-latin-400-normal.woff2) and [license](static/fonts/source-serif-4-LICENSE.txt) are unchanged files from [`@fontsource/source-serif-4@5.3.1`](https://www.npmjs.com/package/@fontsource/source-serif-4/v/5.3.1). The [Iosevka WOFF2](static/fonts/iosevka-latin-400-normal.woff2) is a subset of Iosevka v22.1.2 from [`@fontsource/iosevka@5.3.0`](https://www.npmjs.com/package/@fontsource/iosevka/v/5.3.0), with its [SIL Open Font License 1.1](static/fonts/iosevka-LICENSE.txt) alongside it.
 
