@@ -1,10 +1,18 @@
 name: Deploy to AWS
 
-# 🚀 Manual dispatch only, and preview only for now: the deploy job runs
-# scripts/deploy-aws.sh with --mode preview, which passes s3deploy -try and
-# changes nothing remotely. Live uploads need a reviewed edit to this step.
+# 🚀 Manual dispatch only. Preview is the default. Live uploads also require
+# separate approval to remove the deployment role's temporary preview-only deny.
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Deployment mode
+        required: true
+        type: choice
+        default: preview
+        options:
+          - preview
+          - live
 
 # 🔐 Read the checkout only; no job inherits a write scope.
 permissions:
@@ -81,7 +89,7 @@ jobs:
           include-hidden-files: false
           if-no-files-found: error
 
-  # ☁️ Consume the built site as data and run the preview. This job alone can
+  # ☁️ Consume the built site as data and deploy it. This job alone can
   # mint an OIDC token; it never runs build tools or cached executables.
   deploy:
     needs: build
@@ -91,6 +99,17 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # 🛑 Actions compares strings case-insensitively; require an exact match
+      # before either credentials step can run.
+      - name: Validate deployment mode
+        env:
+          DEPLOY_MODE: ${{ inputs.mode }}
+        run: |
+          case "${DEPLOY_MODE:-}" in
+            preview|live) ;;
+            *) echo "Deployment mode must be preview or live." >&2; exit 1 ;;
+          esac
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -114,17 +133,43 @@ jobs:
 
       # 🔑 Short-lived OIDC credentials only. The STS call is pinned to us-east-1;
       # the deploy step below still fails closed unless AWS_REGION is us-east-1.
-      - name: Configure AWS credentials
+      - name: Configure preview AWS credentials
+        if: inputs.mode == 'preview'
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+          inline-session-policy: >-
+            {
+              "Version": "2012-10-17",
+              "Statement": [{
+                "Effect": "Allow",
+                "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+                "Resource": ${{ toJSON(format('arn:aws:s3:::{0}', vars.AWS_CONTENT_BUCKET)) }}
+              }]
+            }
+
+      - name: Configure live AWS credentials
+        if: inputs.mode == 'live'
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
 
-      # 👀 Preview only: -try reports what would change and writes nothing remotely.
-      - name: Preview deployment
+      - name: Deploy site
         env:
+          DEPLOY_MODE: ${{ inputs.mode }}
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_CONTENT_BUCKET: ${{ vars.AWS_CONTENT_BUCKET }}
           AWS_CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.AWS_CLOUDFRONT_DISTRIBUTION_ID }}
           S3DEPLOY_BIN: ${{ runner.temp }}/s3deploy
-        run: scripts/deploy-aws.sh --mode preview
+        run: |
+          # 🔎 Check the remote ref in the serialized job, not the local checkout.
+          if [[ "$DEPLOY_MODE" == live ]]; then
+            if ! main_ref=$(git ls-remote --exit-code origin refs/heads/main) ||
+               [[ -z "${GITHUB_SHA:-}" || "$main_ref" != "$GITHUB_SHA"$'\trefs/heads/main' ]]; then
+              echo "Cannot verify that this run is for the current main commit." >&2
+              exit 1
+            fi
+          fi
+          scripts/deploy-aws.sh --mode "$DEPLOY_MODE"
