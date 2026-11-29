@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Smoke-check the built site and the homepage's uncompressed resource budget."""
+from html.parser import HTMLParser
+from pathlib import Path
+import re
+from urllib.parse import parse_qs, urlsplit, unquote
+import xml.etree.ElementTree as ET
+
+ROOT = Path('public').resolve()
+FONT_URLS = {
+    '../fonts/source-serif-4-latin-400-normal.woff2',
+    '../fonts/iosevka-latin-400-normal.woff2',
+}
+FONT_REFERENCE = re.compile(
+    r'(?<![\w-])(?i:url)\(\s*([\'"]?)('
+    + '|'.join(map(re.escape, sorted(FONT_URLS)))
+    + r')\1\s*\)'
+)
+
+
+def stylesheet_fonts(stylesheet):
+    """Allow only known CSS-relative fonts and return their built paths."""
+    css = re.sub(r'/\*.*?\*/', '', stylesheet.read_text(), flags=re.DOTALL)
+    assert '\\' not in css, f'Unexpected CSS escape in {stylesheet.name}'
+    references = [match[2] for match in FONT_REFERENCE.finditer(css)]
+    remaining = FONT_REFERENCE.sub('', css)
+    assert not re.search(r'\burl\s*\(|@import\b', remaining, re.IGNORECASE), (
+        f'Unexpected CSS URL or import in {stylesheet.name}'
+    )
+    if references:
+        assert len(references) == len(set(references)) and 'marginalia' in stylesheet.name, (
+            f'Unexpected font reference in {stylesheet.name}'
+        )
+    return {(stylesheet.parent / url).resolve() for url in references}
+
+
+class Page(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.resources = set()
+        self.stylesheets = set()
+        self.has_srcset = False
+        self.links = []
+        self.ids = set()
+        self.frames = []
+        self.h1_texts = []
+        self.in_h1 = False
+        self.feed(html)
+    def handle_starttag(self, tag, attrs):
+        if tag == 'h1':
+            self.h1_texts.append('')
+            self.in_h1 = True
+        a = dict(attrs)
+        self.has_srcset |= 'srcset' in a
+        if tag == 'iframe':
+            self.frames.append(a)
+        if tag == 'a' and a.get('href'):
+            self.links.append(a['href'])
+        if a.get('id'):
+            self.ids.add(a['id'])
+        url = None
+        if tag == 'link':
+            rel = set((a.get('rel') or '').lower().split())
+            href = a.get('href')
+            if rel & {'stylesheet', 'icon', 'preload'}:
+                url = href
+            if href and ('stylesheet' in rel or ('preload' in rel and a.get('as') == 'style')):
+                self.stylesheets.add(href)
+        if tag in {'script', 'img', 'iframe', 'video', 'source'}:
+            url = a.get('src')
+        if url:
+            self.resources.add(url)
+
+    def handle_endtag(self, tag):
+        """Stop collecting heading text at the end of each h1."""
+        if tag == 'h1':
+            self.in_h1 = False
+
+    def handle_data(self, data):
+        """Collect text inside the current h1, including inline markup."""
+        if self.in_h1:
+            self.h1_texts[-1] += data
+
+for name in ['index.html', 'posts/index.html', 'tags/index.html', 'archives/index.html', 'cv/index.html', 'p/on-token-budgets/index.html', '404.html']:
+    path = ROOT / name
+    page = Page(path.read_text())
+    assert {'main', 'theme-toggle', 'theme-reset'} <= page.ids, f'Missing theme elements: {name}'
+    assert any('marginalia' in r and r.endswith('.css') for r in page.resources), name
+
+talk = Page((ROOT / 'p/ai-fears-dune-themed-talk/index.html').read_text())
+assert any(
+    frame.get('title') and not frame.get('src')
+    and 'https://www.youtube-nocookie.com/embed/d56u3fCJyfc' in frame.get('srcdoc', '')
+    for frame in talk.frames
+), 'Talk is missing a titled, click-to-load player for d56u3fCJyfc'
+
+podcast = Page((ROOT / 'p/open-source-like-nike/index.html').read_text())
+click_destinations = []
+for frame in podcast.frames:
+    if frame.get('title') and not frame.get('src'):
+        placeholder = Page(frame.get('srcdoc', ''))
+        assert not placeholder.resources, 'Podcast placeholder loads resources before click'
+        click_destinations.extend(urlsplit(link) for link in placeholder.links)
+assert any(
+    (url.scheme, url.netloc, url.path)
+    == ('https', 'www.youtube-nocookie.com', '/embed/aA-pBYxUPgU')
+    and parse_qs(url.query) == {'autoplay': ['1'], 'mute': ['1']}
+    for url in click_destinations
+), f'Podcast click destination is missing muted autoplay: {click_destinations}'
+
+home = ROOT / 'index.html'
+page = Page(home.read_text())
+assert [text.strip() for text in page.h1_texts] == ['Recent writing'], page.h1_texts
+assert not page.has_srcset, 'Homepage srcset is not counted in the resource budget'
+resources = set()
+fonts = set()
+for url in page.resources:
+    parsed = urlsplit(url)
+    assert not parsed.netloc and not parsed.scheme, f'Unexpected external resource: {url}'
+    resource = (ROOT / unquote(parsed.path).lstrip('/')).resolve()
+    resources.add(resource)
+    if url in page.stylesheets:
+        fonts.update(stylesheet_fonts(resource))
+expected_fonts = {ROOT / 'fonts' / Path(url).name for url in FONT_URLS}
+assert fonts == expected_fonts, (
+    f'Missing expected built font URLs: {sorted(expected_fonts - fonts)}; '
+    f'unexpected font paths: {sorted(fonts - expected_fonts)}'
+)
+font_size = 0
+for font in fonts:
+    assert font.is_file(), f'Missing built font: {font}'
+    data = font.read_bytes()
+    assert len(data) > 48 and data[:4] == b'wOF2' and int.from_bytes(data[8:12], 'big') == len(data), (
+        f'Invalid WOFF2 file: {font}'
+    )
+    font_size += len(data)
+assert font_size <= 40_000, f'Combined font budget exceeded: {font_size} bytes'
+size = home.stat().st_size + sum(resource.stat().st_size for resource in resources | fonts)
+assert size < 100_000, f'Homepage resource budget exceeded: {size} bytes'
+assert len(page.resources) <= 2, page.resources
+rss = ET.parse(ROOT / 'index.xml')
+assert rss.find('./channel/item/description') is not None, 'Missing RSS descriptions'
+# 📰 The AI tag feed has room below the global RSS limit.
+tag_feed = ET.parse(ROOT / 'tags/ai/index.xml')
+talk_item = next((
+    item for item in tag_feed.findall('./channel/item')
+    if urlsplit(item.findtext('link', '')).path == '/p/ai-fears-dune-themed-talk/'
+), None)
+assert talk_item is not None, 'AI tag feed is missing the Dune talk'
+description = talk_item.findtext('description', '')
+assert (
+    'Thanks to everyone who came to Texas Linux Fest and were so gracious with their time. '
+    'I hope to see you next year!' in ' '.join(description.split())
+    and 'https://www.youtube.com/watch?v=d56u3fCJyfc' in Page(description).links
+), 'AI tag feed Dune talk description is missing the final paragraph or YouTube watch link'
+print(f'Marginalia homepage: {size:,} bytes (HTML + referenced local assets, including {font_size:,} font bytes)')

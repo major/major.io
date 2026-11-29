@@ -1,0 +1,9 @@
+{{ define "main" }}
+<h1>{{ .Title }}</h1>
+{{ with .Content }}<div class="prose">{{ . }}</div>{{ end }}
+{{ $pages := .RegularPagesRecursive }}
+{{ if eq .Kind "term" }}{{ $pages = .RegularPages }}{{ end }}
+{{ $pager := .Paginate $pages }}
+{{ partial "marginalia-posts.html" $pager.Pages }}
+{{ partial "marginalia-pagination.html" $pager }}
+{{ end }}

@@ -1,0 +1,8 @@
+{{ define "main" }}
+{{ with site.Params.subtitle }}<p class="intro">{{ . }}</p>{{ end }}
+{{ with .Content }}<div class="prose">{{ . }}</div>{{ end }}
+<h1 class="section-label">Recent writing</h1>
+{{ $pager := .Paginate (where site.RegularPages "Section" "posts") }}
+{{ partial "marginalia-posts.html" $pager.Pages }}
+{{ partial "marginalia-pagination.html" $pager }}
+{{ end }}

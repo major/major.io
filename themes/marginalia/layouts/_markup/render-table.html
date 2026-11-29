@@ -1,0 +1,4 @@
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table">
+<table><thead><tr>{{ range .THead }}{{ range . }}<th scope="col">{{ .Text }}</th>{{ end }}{{ end }}</tr></thead>
+<tbody>{{ range .TBody }}<tr>{{ range . }}<td>{{ .Text }}</td>{{ end }}</tr>{{ end }}</tbody></table>
+</div>
