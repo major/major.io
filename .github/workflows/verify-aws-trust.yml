@@ -30,6 +30,46 @@ jobs:
           import urllib.parse
           import urllib.request
 
+          def classify_reason(message):
+              """Return a fixed reason label from the matched AWS message."""
+              reason = b" ".join(message.lower().split()).rstrip(b".!?")
+              if reason in {
+                  b"incorrect token audience", b"invalid token audience",
+                  b"unacceptable token audience", b"wrong client id",
+              }:
+                  return "audience mismatch"
+              if reason in {b"token is expired", b"token has expired", b"expired token"}:
+                  return "expired token"
+              if reason in {b"invalid jwt", b"malformed jwt", b"the id token is not a valid jwt"}:
+                  return "malformed JWT"
+              if re.fullmatch(rb"no openidconnect provider found in your account(?: for \S+)?", reason):
+                  return "missing provider"
+              if reason in {
+                  b"couldn't retrieve verification key from your identity provider",
+                  b"could not retrieve verification key from your identity provider",
+              }:
+                  return "key retrieval"
+              return "unknown"
+
+          def safe_vocabulary(message):
+              """Emit only bounded, standalone diagnostic words, never message values."""
+              allowed = {
+                  b"audience", b"claim", b"client", b"expired", b"failed", b"incorrect",
+                  b"invalid", b"issuer", b"jwt", b"key", b"malformed", b"missing",
+                  b"provider", b"signature", b"token", b"unacceptable", b"validation",
+                  b"verification", b"wrong",
+              }
+              # 🔒 Remove quoted strings and the next field after a separated value label.
+              message = re.sub(rb"""(['"])[^\r\n]*?\1""", b" ", message.lower())
+              message = re.sub(rb"(?<!\S)\S+\s*[:=]\s+\S+", b" ", message)
+              words = []
+              for field in message.split():
+                  if field in allowed:
+                      words.append(field.decode("ascii"))
+                      if len(words) == 20:
+                          break
+              return " ".join(words) or "none"
+
           role = os.environ["AWS_DEPLOY_ROLE_ARN"]
           if not role:
               raise SystemExit("Missing AWS_DEPLOY_ROLE_ARN")
@@ -78,15 +118,18 @@ jobs:
               rb" when calling the AssumeRoleWithWebIdentity operation(?: \(reached max retries: 0\))?: ([^\r\n]+)\s*",
               result.stderr,
           )
+          reason = classify_reason(error[2]) if error and error[1] == b"InvalidIdentityToken" else None
           if not error or not (
               error[1] == b"AccessDenied"
-              or (case == "wrong audience" and error[1] == b"InvalidIdentityToken"
-                  and error[2] == b"Incorrect token audience")
+              or (case == "wrong audience" and reason == "audience mismatch")
           ):
               code = error[1].decode("ascii") if error else "unrecognized"
+              detail = f", reason: {reason}" if reason else ""
+              if reason == "unknown":
+                  detail += f", vocabulary: {safe_vocabulary(error[2])}"
               raise SystemExit(
                   f"{case}: STS did not return the expected denial "
-                  f"(CLI exit {result.returncode}, AWS error: {code})"
+                  f"(CLI exit {result.returncode}, AWS error: {code}{detail})"
               )
           print(f"{case}: STS returned the expected {error[1].decode()} denial")
           PY
