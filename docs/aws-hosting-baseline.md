@@ -16,7 +16,6 @@ Re-check any value marked "observed" before a cut-over. The live site and DNS ca
 - The deploy Hugo version is `0.170.1` (`.hugo-version`). The PR build still pins `0.160.1`.
 - The theme is `panr/hugo-theme-terminal/v4` v4.2.6. `AGENTS.md` still names PaperMod in several places. That text is stale.
 - A clean build makes 2,850 files (98,299,254 bytes). `feed/index.xml` exists only after the deploy copy step.
-- The Bunny CDN workflow is manual only and dry-runs by default. Nothing in this baseline shows it as live.
 - `major.io` is an unsigned delegation. The `.io` parent has no DS record for it, and Porkbun publishes no DNSKEY for it.
 
 ## Sources
@@ -39,7 +38,6 @@ Re-check any value marked "observed" before a cut-over. The live site and DNS ca
 | Hugo module minimum | `min: 0.146.0`, `extended: true` | `hugo.yaml:55-57` (S5) |
 | Theme | `github.com/panr/hugo-theme-terminal/v4` v4.2.6 | `go.mod:5`, `hugo.yaml:59` (S5) |
 | Site base URL | `https://major.io/` | `hugo.yaml:1` (S5) |
-| s3deploy (Bunny only) | `2.16.0` | `.github/workflows/bunnycdn.yml:24` (S5) |
 | BusyBox image (Docker only) | `busybox:1.38.0` pinned by digest | `Dockerfile:1` (S5) |
 
 Hugo 0.170.0 removed the extended edition (S3). The `hugo_extended_*` archive names remain as aliases "to avoid breaking existing CI setups." Checked against S4: `hugo_extended_0.170.1_linux-amd64.tar.gz` and `hugo_0.170.1_linux-amd64.tar.gz` both have SHA-256 `841a5462853aefc9942e4de1e8a5d75584b6a5181941e6ad3f1d745190e03cd8`.
@@ -59,7 +57,6 @@ Only the GitHub Pages path is confirmed live (S6). The other rows are inventory 
 | Path | Trigger | State | Notes |
 |---|---|---|---|
 | GitHub Pages (`github_pages.yml`) | Push to `main`, manual, cron `17 6 * * *` with `timezone: America/New_York` | Live (observed) | Builds with the Pages `--baseURL`, then copies `public/index.xml` to `public/feed/index.xml` (`github_pages.yml:65-68`). |
-| Bunny CDN (`bunnycdn.yml`) | Manual only. `dry_run` defaults to `true`. | Not confirmed live | s3deploy 2.16.0 to `https://de-s3.storage.bunnycdn.com`, region `de`. `.s3deploy.yml` turns off gzip. AGENTS.md says stock s3deploy sends a default ACL header that Bunny documents as unsupported, so a dry run does not prove uploads work. |
 | Cloudflare Pages | `sh scripts/build-cloudflare.sh`, output `public` | Not confirmed live | Reads `.hugo-version`. Uses `CF_PAGES_URL` as `--baseURL` when set. |
 | Cloudflare Workers (`wrangler.jsonc`) | Serves the `public` assets directory | Not confirmed live | Expects a prebuilt `public/`. |
 | Docker (`Dockerfile`) | Copies `public/` to `/home/static`, runs `busybox httpd` on port 3000 | Not confirmed live | Expects a prebuilt `public/`. |
