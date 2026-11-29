@@ -1,6 +1,6 @@
 # AWS hosting operator guide
 
-> **Status: partial and not applied.** The local template includes the foundation, CloudFront, log delivery, and the GitHub OIDC deployment role. WP08 adds a guarded uploader and a manual preview workflow. WP09 covers the budget proposal, unprivileged PR checks, and this runbook. No migration resources have been applied or tested live. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
+> **Status: partial and not applied.** The local template includes the foundation, CloudFront, log delivery, and the GitHub OIDC deployment role. WP08 adds a guarded uploader and a manual preview workflow. WP09 uses the existing account budget and covers unprivileged PR checks and this runbook. No migration resources have been applied or tested live. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
 
 | Item | Value |
 |---|---|
@@ -9,7 +9,7 @@
 | Region | `us-east-1` only |
 | Live site | GitHub Pages, unchanged. An existing CloudFront distribution holds the apex alias but does not serve production traffic. |
 | Baseline | [aws-hosting-baseline.md](aws-hosting-baseline.md) |
-| Pending live verification | Approved staging execution (WP10), budget configuration and verification, OIDC assume and negative policy tests, preview and live deployments, log delivery, and separate traffic DNS approval (WP11). |
+| Pending live verification | Approved staging execution (WP10), OIDC assume and negative policy tests, preview and live deployments, log delivery, and separate traffic DNS approval (WP11). |
 
 ## Foundation files (WP02 to WP04)
 
@@ -31,9 +31,6 @@
 | `ContentNoncurrentRetentionDays` | Number | `7` | Days to keep noncurrent content versions. Minimum 1. Changing it needs operator approval. |
 | `LogRetentionDays` | Number | `365` | Days to keep log objects. Minimum 1. Changing it needs operator approval. |
 | `ExistingGitHubOidcProviderArn` (WP07) | String | None (required) | Exact ARN of the account's existing GitHub OIDC provider. Keep the value outside Git. Use the sentinel `CREATE` only when no provider exists and the operator explicitly approves creating one in this stack. See [WP07](#wp07-github-oidc-and-deployment-role). |
-| `BudgetAlertEmail` (WP09) | String | None (required) | Operator-approved recipient for both alerts. Keep the real address outside Git. |
-| `BudgetLowerThresholdUsd` (WP09) | Number | `5` | Lower actual-spend alert in USD. Must be positive and strictly below the upper threshold. The operator checks this before approval. |
-| `BudgetUpperThresholdUsd` (WP09) | Number | `10` | Upper actual-spend alert and monthly budget amount in USD. Must be positive and strictly above the lower threshold. The operator checks this before approval. |
 
 The parameters file is a native CloudFormation list of `ParameterKey` and `ParameterValue` objects. See `infrastructure/parameters.example.json`. AWS CLI v2 accepts it with `file://`. WP06 adds no parameters; the `cloudfront/` prefix is fixed by the delivery configuration.
 
@@ -434,11 +431,11 @@ Foundation run on 2026-11-28, about 3:27 PM America/Chicago: `cfn-lint` exited 0
 
 WP05 verification at `4618e5b3e`: pinned `cfn-lint` passed and all 13 tests passed. See the evidence ledger for the separate AWS template validation result.
 
-## WP09 budget proposal and cost model
+## WP09 existing budget and cost model
 
-The proposed `MonthlyCostBudget` (`AWS::Budgets::Budget`) tracks **monthly actual USD charges** without project or service filters. Two `GREATER_THAN` notifications email the approved recipient when tracked actual spend exceeds, not merely equals, each threshold. The defaults are **$5 and $10**; `BudgetUpperThresholdUsd` also sets the budget amount. Before any live configuration, the operator must check that both amounts are positive and the lower amount is strictly below the upper amount, confirm the billing scope and required `BudgetAlertEmail`, and explicitly approve the configuration. Review existing budgets first to avoid duplicate alerts. After approved configuration, verify the budget period, actual (not forecast) thresholds, billing scope, and recipient. No paid monitoring is part of this proposal.
+The operator selected the existing `Monthly Budget` instead of adding alerts. Read-only AWS CLI discovery with the `default` profile verified an unfiltered **$10 USD monthly cost budget** with one email subscriber for an alert when actual spend exceeds **80% ($8)**. The budget is external to the CloudFormation stack. WP09 proposes no AWS changes or additional paid monitoring. No budget settings changed, and email delivery was not tested.
 
-The budget does not isolate the site. In a member account it covers that member's billing view; in the management or payer account an unfiltered budget can cover consolidated charges across member accounts. Shared and unrelated charges in the applicable view can trigger it. Confirm which billing view applies before approval. AWS updates budget data about every 8 to 12 hours, with additional billing and notification lag possible. Alerts are not spending caps and do not stop traffic or charges. See [AWS Budgets guidance](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html).
+The budget does not isolate the site. In a member account it covers that member's billing view; in the management or payer account an unfiltered budget can cover consolidated charges across member accounts. Shared and unrelated charges in the applicable view can trigger it. Confirm which billing view applies before relying on it for the migration. AWS updates budget data about every 8 to 12 hours, with additional billing and notification lag possible. Alerts are not spending caps and do not stop traffic or charges. See [AWS Budgets guidance](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html).
 
 Use CloudFront **pay-as-you-go**, initially `PriceClass_All` unless measured traffic supports a cheaper class. This is not a CloudFront flat-rate plan. AWS documents monthly allowances of 1 TB transfer, 10 million eligible requests, and 2 million CloudFront Functions invocations, shared across the consolidated billing organization, not reserved for this site. Check remaining shared allowance and applicable rates before relying on it. See [pay-as-you-go pricing](https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/) and the [CloudFront FAQ](https://aws.amazon.com/cloudfront/faqs/).
 
@@ -527,7 +524,7 @@ Warning: `list-certificates` is a starting point, not a full inventory. Listing 
 
 Creating a change set needs explicit operator approval, even though nothing executes. Do not use `create-stack` or `deploy` without `--no-execute-changeset`. The change set is the only creation path in this runbook.
 
-The integrated WP09 template measured 20,143 bytes, below the 51,200-byte inline `TemplateBody` limit. Before creating a change set, rerun `wc -c < infrastructure/template.yaml` on the exact revision you will submit. If it exceeds that limit, stop and get approval for a separate S3-backed template submission procedure; do not stage a template in S3 without approval.
+Before creating a change set, run `wc -c < infrastructure/template.yaml` on the exact revision you will submit and compare it with the 51,200-byte inline `TemplateBody` limit. If it exceeds that limit, stop and get approval for a separate S3-backed template submission procedure; do not stage a template in S3 without approval.
 
 ```bash
 aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
@@ -541,7 +538,7 @@ AWS CLI v2.38.0 `deploy` behavior, from reviewing the CLI source (not live verif
 
 | Stack state | Result | Meaning |
 |---|---|---|
-| Absent, or `REVIEW_IN_PROGRESS` | Exit 0, CREATE change set | First creation. Expect `Add` for every resource enabled by the supplied parameters, including `MonthlyCostBudget`. |
+| Absent, or `REVIEW_IN_PROGRESS` | Exit 0, CREATE change set | First creation. Expect `Add` for every resource enabled by the supplied parameters. |
 | Existing and normal | Exit 0, UPDATE change set | Review every `Modify`, `Remove`, and replacement. |
 | No changes | Exit 0, no executable change set ID | Nothing to execute. Stop here. |
 | Other change set failure | Nonzero exit | Read the error and stop. |
@@ -566,10 +563,10 @@ aws cloudformation describe-change-set --region "$REGION" \
 Review checklist:
 
 - `Status` is `CREATE_COMPLETE` and `ExecutionStatus` is `AVAILABLE`.
-- On CREATE, every action is `Add`. Confirm `MonthlyCostBudget` is present as `AWS::Budgets::Budget`. On the first UPDATE introducing WP09 to a stack without it, expect an `Add` for that budget as well.
+- On CREATE, every action is `Add`.
 - On UPDATE, stop for any `Replacement` of `True` or `Conditional`, any `Remove`, any new IAM resource or policy, or any new paid service. Do not go on to execution until the operator reviews it.
 - The change set has no policy flag. Set the stack policy in a separate step (see below).
-- Cost: the change set does not show cost. Review the [budget proposal and cost model](#wp09-budget-proposal-and-cost-model), including the operator-approved recipient and thresholds. The ACM certificate is free only if it is a public, non-exportable certificate used with ACM-integrated AWS services. Confirm this against current AWS pricing.
+- Cost: the change set does not show cost. Review the [existing budget and cost model](#wp09-existing-budget-and-cost-model). The ACM certificate is free only if it is a public, non-exportable certificate used with ACM-integrated AWS services. Confirm this against current AWS pricing.
 
 IAM capabilities: WP02 to WP06 do not need a capability. WP07 adds a deployment role with no `RoleName`, so the proposal command above passes `--capabilities CAPABILITY_IAM`. Do not add `CAPABILITY_NAMED_IAM` unless a later change gives a role or policy an explicit name. The capability flag does not authorize execution; the execution gate still applies.
 
@@ -822,7 +819,8 @@ Limits: drift detection covers only the resource types and properties that Cloud
 | WP08 uploader and workflow | Local implementation and tests only | See WP08 local evidence. No CI workflow run, live AWS upload, real CloudFront invalidation, or OIDC assume test. |
 | OIDC deployment role and trust policy | Specified, not applied | Design above. Live assume and negative tests remain before the first live WP08 deployment. |
 | Traffic DNS and GitHub variables | Deferred beyond WP07 | No GitHub variables set and no traffic DNS change. |
-| Budgets and PR CI | Deferred | No changes made |
+| WP09 existing account budget | Observed, read-only | The `default` profile verified the existing budget settings. No settings changed and delivery was not tested. |
+| WP09 PR CI | Documented | See the PR and local checks above. No CI results claimed here. |
 
 The ledger preserves what was recorded at the time, including deferrals that WP09 now addresses. Existing AWS resources in discovery are not migration resources. See the status above for current scope. This guide does not claim WP09 CI results or live deployment evidence.
 
@@ -836,6 +834,5 @@ The ledger preserves what was recorded at the time, including deferrals that WP0
 - Verify the deployment role's temporary `PreviewOnlyDeny` blocks mutations even without `-try`. Before approving live, remove the deny through a separately approved CloudFormation change set. Do not bypass it.
 - Confirm the Porkbun TTLs and export the full zone, including MX and TXT records, before WP11.
 - Resolve the [WP05 `www` redirect and CAA gates](#wp05-cloudfront-design) before enabling `www`.
-- Confirm the budget account, email, and thresholds, obtain approval before any live configuration, and verify the resulting scope and settings after execution.
 - Decide on an ignore rule for real parameter files if one is ever kept in the repository. `.gitignore` does not change in WP05.
 - Confirm the GitHub Pages scheduled run time in the Actions history (see the baseline).
