@@ -1,0 +1,52 @@
+# ☁️ AWS content bucket deployment. scripts/deploy-aws.sh selects this file explicitly.
+#
+# s3deploy v2.16.0 reads top-level keys as flags and `routes` from the same file
+# (lib/config.go parserYAMLConfig, lib/files.go fileConfig).
+
+source: public/
+region: us-east-1
+
+# 🔐 BucketOwnerEnforced accepts this canned ACL and the deploy role allows only
+# this value. Never switch to a public ACL to make an upload pass.
+acl: bucket-owner-full-control
+
+# 🛡️ Delete cap per release. s3deploy truncates at the cap instead of failing
+# (lib/store.go DeleteObjects), so scripts/deploy-aws.sh verifies a follow-up
+# -try reports nothing pending before it invalidates anything.
+max-delete: 256
+
+# 🕶️ Skip every hidden path component, matching the deploy helper's count. The
+# regex requires a real character after the dot so the source directory itself,
+# which s3deploy represents as ".", is never skipped. Dir and file rules are
+# separate because s3deploy applies them at different walk steps.
+skip-local-dirs: '(^|/)\.[^/]+'
+skip-local-files: '(^|/)\.[^/]+'
+
+# 🗂️ First matching route wins (lib/files.go routes.get). gzip stays off because
+# CloudFront compresses responses; a gzip route would store Content-Encoding.
+routes:
+  # Hugo's confirmed fingerprinted bundle only. Everything else is not immutable.
+  - route: "^css/bundle-all\\.min\\.[0-9a-f]{64}\\.css$"
+    headers:
+      Cache-Control: "public, max-age=31536000, immutable"
+
+  # HTML: short browser cache, one hour at the edge.
+  - route: "\\.html$"
+    headers:
+      Cache-Control: "public, max-age=300, s-maxage=3600"
+
+  # Feeds, sitemap, robots, and other text: short cache everywhere.
+  - route: "\\.(xml|txt)$"
+    headers:
+      Cache-Control: "public, max-age=300"
+
+  # Real assets: one day.
+  - route: "\\.(css|js|json|webmanifest|woff2?|ttf|otf|eot|png|jpe?g|gif|svg|webp|avif|ico|pdf|zip)$"
+    headers:
+      Cache-Control: "public, max-age=86400"
+
+  # Conservative fallback for extensionless or unknown paths.
+  - route: "^.*$"
+    gzip: false
+    headers:
+      Cache-Control: "public, max-age=300"
