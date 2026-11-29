@@ -1,8 +1,12 @@
 name: Deploy to AWS
 
-# 🚀 Manual dispatch only. Preview is the default. Live uploads also require
-# separate approval to remove the deployment role's temporary preview-only deny.
+# 🚀 Publish on main pushes and the daily schedule. Manual runs default to preview.
 on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * *'  # Match the GitHub Pages schedule.
+      timezone: America/New_York
   workflow_dispatch:
     inputs:
       mode:
@@ -102,13 +106,22 @@ jobs:
       # 🛑 Actions compares strings case-insensitively; require an exact match
       # before either credentials step can run.
       - name: Validate deployment mode
+        id: validate_mode
         env:
+          DEPLOY_EVENT: ${{ github.event_name }}
           DEPLOY_MODE: ${{ inputs.mode }}
         run: |
-          case "${DEPLOY_MODE:-}" in
-            preview|live) ;;
-            *) echo "Deployment mode must be preview or live." >&2; exit 1 ;;
+          case "$DEPLOY_EVENT" in
+            push|schedule) mode=live ;;
+            workflow_dispatch)
+              case "${DEPLOY_MODE:-}" in
+                preview|live) mode="$DEPLOY_MODE" ;;
+                *) echo "Deployment mode must be preview or live." >&2; exit 1 ;;
+              esac
+              ;;
+            *) echo "Unsupported deployment event." >&2; exit 1 ;;
           esac
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -134,7 +147,7 @@ jobs:
       # 🔑 Short-lived OIDC credentials only. The STS call is pinned to us-east-1;
       # the deploy step below still fails closed unless AWS_REGION is us-east-1.
       - name: Configure preview AWS credentials
-        if: inputs.mode == 'preview'
+        if: steps.validate_mode.outputs.mode == 'preview'
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
@@ -150,7 +163,7 @@ jobs:
             }
 
       - name: Configure live AWS credentials
-        if: inputs.mode == 'live'
+        if: steps.validate_mode.outputs.mode == 'live'
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
@@ -158,7 +171,7 @@ jobs:
 
       - name: Deploy site
         env:
-          DEPLOY_MODE: ${{ inputs.mode }}
+          DEPLOY_MODE: ${{ steps.validate_mode.outputs.mode }}
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_CONTENT_BUCKET: ${{ vars.AWS_CONTENT_BUCKET }}
           AWS_CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.AWS_CLOUDFRONT_DISTRIBUTION_ID }}
