@@ -1,5 +1,0 @@
-# Bunny CDN does not yet use S3 metadata, including Content-Encoding.
-# Upload uncompressed files and configure compression and caching on the Pull Zone.
-routes:
-  - route: "^.*$"
-    gzip: false
