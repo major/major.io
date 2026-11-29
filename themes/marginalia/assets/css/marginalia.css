@@ -92,6 +92,14 @@ table { border-collapse: collapse; font-size: .9em; }
 th,td { border-bottom: 1px solid var(--border); padding: .4rem .6rem; text-align: start; }
 hr { border: 0; border-top: 1px solid var(--border); margin-block: 2rem; }
 .toc { font: .9rem/1.6 var(--sans); border: 1px solid var(--border); padding: .6rem .9rem; margin-bottom: 1.5rem; }
+.post-toc-rail { display: none; }
+@media screen and (min-width: 84rem) {
+  .has-post-toc { position: relative; }
+  .post-toc-rail { display: block; position: absolute; inset: 0 auto auto calc(100% + 2rem); width: 12rem; font: .875rem/1.5 var(--sans); }
+  .post-toc-rail p { margin: 0 0 .5rem; font-weight: bold; }
+  .post-toc-rail ul { margin: 0; padding-inline-start: 1rem; }
+  .post-toc-inline { display: none; }
+}
 summary { cursor: pointer; }
 @media (max-width: 32rem) { body { padding: 1rem; } .archive-list li { grid-template-columns: 1fr; gap: 0; } }
 @media print { .site-header,.site-footer,.pagination,.skip { display: none; } html { background: white; color: black; } a { color: black; } body { max-width: none; } }
