@@ -1,5 +1,6 @@
 """Offline checks for the AWS release workflow, its s3deploy config, and the deploy helper."""
 
+import json
 import os
 import re
 import shutil
@@ -573,7 +574,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertRegex(commands, r"go install github\.com/rhysd/actionlint/cmd/actionlint@v\d+\.\d+\.\d+")
         self.assertRegex(commands, r"(?m)^\s*actionlint\s*$")
 
-    def test_workflow_validates_before_packaging_and_previews_after_download(self):
+    def test_workflow_validates_before_packaging_and_deploys_after_download(self):
         """Validate the original tree before packaging can dereference symlinks."""
         jobs = yaml.safe_load(WORKFLOW_PATH.read_text())["jobs"]
         build_steps = jobs["build"]["steps"]
@@ -583,15 +584,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(build_names.index("Fix RSS feed"), upload_index - 1)
 
         deploy_names = [step["name"] for step in jobs["deploy"]["steps"]]
-        self.assertLess(deploy_names.index("Download site artifact"), deploy_names.index("Preview deployment"))
+        self.assertLess(deploy_names.index("Download site artifact"), deploy_names.index("Deploy site"))
 
-    def test_workflow_is_manual_main_only_and_preview_only(self):
-        """The workflow is manual, serialized, least-privilege, pinned, and preview only."""
+    def test_workflow_is_manual_main_only_and_validates_mode(self):
+        """Require an exact dispatch mode before any credential step."""
         text = WORKFLOW_PATH.read_text()
         workflow = yaml.safe_load(text)
         triggers = workflow.get("on", workflow.get(True))
-        self.assertEqual(triggers, {"workflow_dispatch": None})
+        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        self.assertEqual(
+            triggers["workflow_dispatch"],
+            {"inputs": {"mode": {
+                "description": "Deployment mode",
+                "required": True,
+                "type": "choice",
+                "default": "preview",
+                "options": ["preview", "live"],
+            }}},
+        )
         self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(workflow["concurrency"]["group"], "aws-production")
         self.assertFalse(workflow["concurrency"]["cancel-in-progress"])
         self.assertEqual(workflow["env"]["S3DEPLOY_VERSION"], "2.16.0")
         self.assertEqual(workflow["env"]["S3DEPLOY_SHA256"], S3DEPLOY_SHA256)
@@ -643,20 +655,104 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("public/feed/index.xml", build_steps["Fix RSS feed"]["run"])
 
         self.assertNotIn("${{ secrets.", text)
-        credentials = deploy_steps["Configure AWS credentials"]["with"]
-        self.assertEqual(credentials["role-to-assume"], "${{ vars.AWS_DEPLOY_ROLE_ARN }}")
-        self.assertNotIn("aws-access-key-id", credentials)
+        validate = deploy_steps["Validate deployment mode"]
+        self.assertEqual(validate["env"], {"DEPLOY_MODE": "${{ inputs.mode }}"})
+        self.assertNotIn("${{", validate["run"])
+        self.assertNotIn("continue-on-error", validate)
+        credential_steps = [
+            step for step in deploy["steps"]
+            if step.get("uses", "").startswith("aws-actions/configure-aws-credentials@")
+        ]
+        self.assertEqual(len(credential_steps), 2)
+        for mode, step in zip(("preview", "live"), credential_steps, strict=True):
+            self.assertLess(deploy["steps"].index(validate), deploy["steps"].index(step))
+            self.assertEqual(step["if"], f"inputs.mode == '{mode}'")
+            credentials = step["with"]
+            self.assertEqual(credentials["role-to-assume"], "${{ vars.AWS_DEPLOY_ROLE_ARN }}")
+            self.assertEqual(credentials["aws-region"], "us-east-1")
+            self.assertNotIn("aws-access-key-id", credentials)
+            if mode == "live":
+                self.assertNotIn("inline-session-policy", credentials)
+
+        for mode in ("preview", "live", "LIVE", "wrong", "", None):
+            with self.subTest(mode=mode):
+                env = {} if mode is None else {"DEPLOY_MODE": mode}
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", validate["run"]],
+                    env=env, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode == 0, mode in ("preview", "live"))
+
+        deployment = deploy_steps["Deploy site"]
         self.assertEqual(
-            deploy_steps["Preview deployment"]["env"],
+            deployment["env"],
             {
+                "DEPLOY_MODE": "${{ inputs.mode }}",
                 "AWS_REGION": "${{ vars.AWS_REGION }}",
                 "AWS_CONTENT_BUCKET": "${{ vars.AWS_CONTENT_BUCKET }}",
                 "AWS_CLOUDFRONT_DISTRIBUTION_ID": "${{ vars.AWS_CLOUDFRONT_DISTRIBUTION_ID }}",
                 "S3DEPLOY_BIN": "${{ runner.temp }}/s3deploy",
             },
         )
-        self.assertEqual(deploy_steps["Preview deployment"]["run"], "scripts/deploy-aws.sh --mode preview")
+        self.assertNotIn("${{", deployment["run"])
         self.assertTrue(os.access(HELPER, os.X_OK))
+
+    def test_preview_session_is_read_only(self):
+        """Preview can only locate and list the configured content bucket."""
+        steps = yaml.safe_load(WORKFLOW_PATH.read_text())["jobs"]["deploy"]["steps"]
+        preview = next((step for step in steps if step.get("if") == "inputs.mode == 'preview'"), None)
+        self.assertIsNotNone(preview, "missing preview-specific credentials")
+        policy = preview["with"]["inline-session-policy"]
+        bucket_arn = "${{ toJSON(format('arn:aws:s3:::{0}', vars.AWS_CONTENT_BUCKET)) }}"
+        self.assertIn(bucket_arn, policy)
+        self.assertEqual(json.loads(policy.replace(bucket_arn, '"arn:aws:s3:::example-content"')), {
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": ["s3:GetBucketLocation", "s3:ListBucket"],
+                "Resource": "arn:aws:s3:::example-content",
+            }],
+        })
+
+    def test_live_deployment_requires_current_main(self):
+        """Execute the workflow shell with local doubles; no request reaches GitHub or AWS."""
+        steps = yaml.safe_load(WORKFLOW_PATH.read_text())["jobs"]["deploy"]["steps"]
+        deploy = next((step for step in steps if step["name"] == "Deploy site"), None)
+        self.assertIsNotNone(deploy, "missing mode-aware deployment step")
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            helper = root / "scripts/deploy-aws.sh"
+            helper.write_text('#!/bin/sh\nprintf "%s\\n" "$*"\n')
+            helper.chmod(0o755)
+            git = root / "git"
+            git.write_text(
+                '#!/bin/sh\n'
+                '[ "$*" = "ls-remote --exit-code origin refs/heads/main" ] || exit 99\n'
+                'printf "checked main\\n" >&2\n'
+                'printf "%s" "$REMOTE_REF"\n'
+                'exit "$GIT_STATUS"\n'
+            )
+            git.chmod(0o755)
+            for mode, ref, status, expected in (
+                ("live", f"{sha}\trefs/heads/main\n", "0", "--mode live\n"),
+                ("live", f"{'b' * 40}\trefs/heads/main\n", "0", ""),
+                ("live", "", "2", ""),
+                ("live", "", "0", ""),
+                ("live", f"{sha}\trefs/heads/main\n", "128", ""),
+                ("preview", "", "99", "--mode preview\n"),
+            ):
+                with self.subTest(mode=mode, ref=ref, status=status):
+                    result = subprocess.run(
+                        ["bash", "-eo", "pipefail", "-c", deploy["run"]],
+                        cwd=root, capture_output=True, text=True, timeout=5,
+                        env={"PATH": f"{root}:/usr/bin:/bin", "DEPLOY_MODE": mode,
+                             "GITHUB_SHA": sha, "REMOTE_REF": ref, "GIT_STATUS": status},
+                    )
+                    self.assertEqual(result.returncode == 0, bool(expected))
+                    self.assertEqual(result.stdout, expected)
+                    self.assertEqual("checked main\n" in result.stderr, mode == "live")
 
 
 if __name__ == "__main__":
