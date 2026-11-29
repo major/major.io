@@ -45,6 +45,19 @@ Parameters:
     ConstraintDescription: >-
       Must be CREATE or an IAM OIDC provider ARN for token.actions.githubusercontent.com with a
       12-digit account number.
+  BudgetAlertEmail:
+    Type: String
+    Description: Operator-provided email address for account-wide monthly cost alerts.
+    AllowedPattern: '^[^\s@]+@[^\s@]+\.[^\s@]+$'
+    ConstraintDescription: Must be an email address.
+  BudgetLowerThresholdUsd:
+    Type: Number
+    Description: Lower actual monthly cost alert threshold in USD.
+    Default: 5
+  BudgetUpperThresholdUsd:
+    Type: Number
+    Description: Upper actual monthly cost alert threshold and budget amount in USD.
+    Default: 10
 
 Conditions:
   IncludeWwwCondition: !Equals [!Ref IncludeWww, "true"]
@@ -55,6 +68,34 @@ Conditions:
   CreateGitHubOidcProviderCondition: !Equals [!Ref ExistingGitHubOidcProviderArn, "CREATE"]
 
 Resources:
+  MonthlyCostBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub "${AWS::StackName}-monthly-account-cost"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref BudgetUpperThresholdUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            ComparisonOperator: GREATER_THAN
+            NotificationType: ACTUAL
+            Threshold: !Ref BudgetLowerThresholdUsd
+            ThresholdType: ABSOLUTE_VALUE
+          Subscribers:
+            - Address: !Ref BudgetAlertEmail
+              SubscriptionType: EMAIL
+        - Notification:
+            ComparisonOperator: GREATER_THAN
+            NotificationType: ACTUAL
+            Threshold: !Ref BudgetUpperThresholdUsd
+            ThresholdType: ABSOLUTE_VALUE
+          Subscribers:
+            - Address: !Ref BudgetAlertEmail
+              SubscriptionType: EMAIL
+
   ContentBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain

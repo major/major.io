@@ -38,3 +38,36 @@ jobs:
           HUGO_ENVIRONMENT: production
           HUGO_ENV: production
         run: ./hugo --gc --minify
+
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.25.x"
+          cache: false
+
+      - name: Check CloudFormation and run infrastructure tests
+        run: |
+          # 🧪 The runner provides Node.js for rewrite tests and Bash and find for deploy tests.
+          node --version
+          /usr/bin/bash --version
+          command -v /usr/bin/find
+          python3 -m venv "$RUNNER_TEMP/infra-venv"
+          source "$RUNNER_TEMP/infra-venv/bin/activate"
+          python -m pip install -r infrastructure/requirements-dev.txt
+          cfn-lint -r us-east-1 -t infrastructure/template.yaml
+          python -m unittest discover -s infrastructure/tests -v
+
+      - name: Lint GitHub Actions workflows
+        run: |
+          export GOBIN="$RUNNER_TEMP/actionlint-bin"
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          export PATH="$GOBIN:$PATH"
+          actionlint

@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 HELPER = REPO_ROOT / "scripts" / "deploy-aws.sh"
 CONFIG_PATH = REPO_ROOT / ".s3deploy.aws.yml"
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deploy-aws.yml"
+PR_WORKFLOW_PATH = WORKFLOW_PATH.with_name("pr_build.yml")
 
 BUCKET = "example-content-bucket"
 DISTRIBUTION = "E1234567890ABC"
@@ -542,6 +543,35 @@ class ConfigTests(unittest.TestCase):
 
 class WorkflowTests(unittest.TestCase):
     """Check the manual, main-only, preview-only release contract."""
+
+    def test_unprivileged_pr_checks(self):
+        """PRs run Hugo and offline checks without AWS credentials or write scopes."""
+        text = PR_WORKFLOW_PATH.read_text(encoding="utf-8")
+        workflow = yaml.safe_load(text)
+        self.assertEqual(workflow.get("on", workflow.get(True)), {"pull_request": {"branches": ["main"]}})
+        self.assertNotIn("secrets.", text)
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        jobs = workflow["jobs"]
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                self.assertEqual(job.get("permissions", workflow["permissions"]), {"contents": "read"})
+                self.assertNotIn("environment", job)
+                for step in job["steps"]:
+                    if "uses" in step:
+                        self.assertRegex(step["uses"], r"^actions/(checkout|setup-go)@[0-9a-f]{40}$")
+
+        commands = "\n".join(step.get("run", "") for step in jobs["build"]["steps"])
+        self.assertIn("./hugo --gc --minify", commands)
+        checks = jobs.get("infrastructure")
+        self.assertIsNotNone(checks, "PRs must run infrastructure checks")
+        self.assertNotIn("if", checks)
+        self.assertNotIn("needs", checks)
+        commands = "\n".join(step.get("run", "") for step in checks["steps"])
+        self.assertIn("infrastructure/requirements-dev.txt", commands)
+        self.assertIn("cfn-lint -r us-east-1 -t infrastructure/template.yaml", commands)
+        self.assertIn("python -m unittest discover -s infrastructure/tests -v", commands)
+        self.assertRegex(commands, r"go install github\.com/rhysd/actionlint/cmd/actionlint@v\d+\.\d+\.\d+")
+        self.assertRegex(commands, r"(?m)^\s*actionlint\s*$")
 
     def test_workflow_validates_before_packaging_and_previews_after_download(self):
         """Validate the original tree before packaging can dereference symlinks."""
