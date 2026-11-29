@@ -1,15 +1,15 @@
 # AWS hosting operator guide
 
-> **Status: partial and not applied.** WP02 to WP04 built the local foundation. WP05 adds the CloudFront configuration to the template. WP06 and WP07 specify log delivery and the GitHub OIDC deployment role; their template changes land with those work packages. WP08 adds the local AWS uploader, config, helper, and a manual preview workflow. No new stack or distribution has been deployed or tested live, no CI workflow has run, no AWS upload has happened, and no log delivery exists yet. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
+> **Status: partial and not applied.** The local template includes the foundation, CloudFront, log delivery, and the GitHub OIDC deployment role. WP08 adds a guarded uploader and a manual preview workflow. WP09 covers the budget proposal, unprivileged PR checks, and this runbook. No migration resources have been applied or tested live. Do not apply the partial template. GitHub Pages, not Cloudflare, serves the live site.
 
 | Item | Value |
 |---|---|
-| Status | Local foundation and WP05 template implementation; WP06/WP07 design; WP08 local uploader and preview workflow; read-only discovery. No migration resources applied. |
+| Status | Local template and uploader; read-only discovery; WP09 cost and CI controls for review. No migration resources applied. |
 | Production ready | No |
 | Region | `us-east-1` only |
 | Live site | GitHub Pages, unchanged. An existing CloudFront distribution holds the apex alias but does not serve production traffic. |
 | Baseline | [aws-hosting-baseline.md](aws-hosting-baseline.md) |
-| Deferred beyond WP07 | Traffic DNS (WP11), live WP08 upload and OIDC assume tests, cost budgeting, PR CI |
+| Pending live verification | Approved staging execution (WP10), budget configuration and verification, OIDC assume and negative policy tests, preview and live deployments, log delivery, and separate traffic DNS approval (WP11). |
 
 ## Foundation files (WP02 to WP04)
 
@@ -31,6 +31,9 @@
 | `ContentNoncurrentRetentionDays` | Number | `7` | Days to keep noncurrent content versions. Minimum 1. Changing it needs operator approval. |
 | `LogRetentionDays` | Number | `365` | Days to keep log objects. Minimum 1. Changing it needs operator approval. |
 | `ExistingGitHubOidcProviderArn` (WP07) | String | None (required) | Exact ARN of the account's existing GitHub OIDC provider. Keep the value outside Git. Use the sentinel `CREATE` only when no provider exists and the operator explicitly approves creating one in this stack. See [WP07](#wp07-github-oidc-and-deployment-role). |
+| `BudgetAlertEmail` (WP09) | String | None (required) | Operator-approved recipient for both alerts. Keep the real address outside Git. |
+| `BudgetLowerThresholdUsd` (WP09) | Number | `5` | Lower actual-spend alert in USD. Must be positive and strictly below the upper threshold. The operator checks this before approval. |
+| `BudgetUpperThresholdUsd` (WP09) | Number | `10` | Upper actual-spend alert and monthly budget amount in USD. Must be positive and strictly above the lower threshold. The operator checks this before approval. |
 
 The parameters file is a native CloudFormation list of `ParameterKey` and `ParameterValue` objects. See `infrastructure/parameters.example.json`. AWS CLI v2 accepts it with `file://`. WP06 adds no parameters; the `cloudfront/` prefix is fixed by the delivery configuration.
 
@@ -91,7 +94,7 @@ These are expected behaviors of the template, not live CloudFront results.
 
 ## WP06 standard logging v2
 
-Status: specified, not applied. No log bucket, delivery, or log object exists yet. Nothing in this section is observed output; it is the design the template and later verification must match.
+Status: implemented in the template, not applied. No migration log bucket, delivery, or log object exists yet. Nothing in this section is observed output.
 
 CloudFront standard logging v2 delivers to the private `LogBucket` through CloudWatch Logs delivery resources in `us-east-1`. Do not enable legacy ACL-based CloudFront logging and do not add a CloudWatch log group.
 
@@ -206,6 +209,7 @@ Source and sink are separate:
 - Sink: the `DeliveryDestination`, the `Delivery`, the bucket policy, and the `cloudfront/` prefix must agree. Check `get-delivery-destination`, `get-delivery --id`, and the bucket policy. One source can feed several deliveries.
 - If objects are absent, first confirm that the distribution served requests in the window, then allow for the 12-hour setup and 24-hour late delivery limits.
 - If delivery exists but writes fail, check the bucket policy conditions, the bucket region, and the lifecycle rule. Do not open the bucket to make delivery pass.
+- If the listing itself returns `AccessDenied`, first check the separate log-reader identity, bucket output, and allowed prefix. Reader access and delivery write access are independent. If delivery is still missing after the expected window, record the request time, distribution ID and delivery state privately, then review the source, destination and policy together before proposing a fix. Retest with fresh labeled traffic after any approved fix.
 
 AWS Logs can add or require a bucket policy statement for the delivery. If CloudFormation does not declare that statement, drift detection reports the bucket policy as modified, and a later stack update can remove it. Do not overwrite or clean the policy by hand. Capture the service statement, add it to the template policy in a reviewed change set, and make the delivery depend on the policy. Recheck `LogBucketPolicy` drift after the update.
 
@@ -213,7 +217,7 @@ Do not diagnose by copying raw log content. Metadata from `list-objects-v2` and 
 
 ## WP07 GitHub OIDC and deployment role
 
-Status: specified, not applied. No OIDC role, trust policy, or GitHub variable exists yet. The deployment workflow is WP08.
+Status: implemented in the template, not applied. No migration OIDC role, trust policy, or GitHub variable is configured. The deployment workflow is WP08.
 
 ### Reuse the existing provider
 
@@ -270,7 +274,7 @@ Before any live workflow, require all of these to fail:
 - Read a log object, list the log bucket, get a content object, update the distribution, change the stack, or touch IAM with the deployment role.
 - While `PreviewOnlyDeny` is in place, verify it blocks content uploads, ACL changes, deletes, and new invalidations regardless of CLI flags. Do not bypass the deny with another identity.
 
-The template review and static tests only show the intended policy. Real workflow and `sts:AssumeRoleWithWebIdentity` tests are deferred to WP08 and need operator approval. Do not run them from a docs change.
+The template review and static tests only show the intended policy. Real workflow and `sts:AssumeRoleWithWebIdentity` tests remain pending and need operator approval. Do not run them from a docs change.
 
 ### Repository variables (no secrets)
 
@@ -278,7 +282,7 @@ After the stack completes, set these repository variables, not secrets: `AWS_DEP
 
 ## WP08 s3deploy and GitHub Actions
 
-Status: implemented locally, not live verified. No CI workflow run, AWS upload, invalidation, or OIDC assume test has happened. WP07 negative trust and policy tests must pass before the first live deployment.
+Status: implemented locally, not live verified. The AWS preview workflow, upload, invalidation, and OIDC assume tests remain unverified. WP07 negative trust and policy tests must pass before the first live deployment.
 
 ### Files and safety defaults
 
@@ -389,7 +393,14 @@ aws cloudfront wait invalidation-completed \
   --distribution-id "$AWS_CLOUDFRONT_DISTRIBUTION_ID" --id "<Invalidation.Id>"
 ```
 
-If the upload, verification, or invalidation fails, the helper exits nonzero and does not invalidate after a failed upload or verification. A failed invalidation means the release is uploaded but stale at the edge; fix it before announcing success.
+If the upload, verification, or invalidation fails, the helper exits nonzero and does not invalidate after a failed upload or verification. Do not announce success. For a partial upload, inspect the preview plan and use an approved serialized live run of the intended or last known-good revision. Do not invalidate unverified content.
+
+### Diagnose unexpected 403/404 and stale responses
+
+- On the generated CloudFront hostname, compare a known page, a direct asset, and a deliberately missing path. Capture status, `Location`, `Age`, `X-Cache`, and `x-amz-cf-id` for comparison. A viewer `404` can be a mapped origin `403`; the error page alone does not identify the cause.
+- For a known page, check the slash redirect and expected `index.html` key against the built artifact. Have an authorized operator verify that exact S3 key, including case, and verify the distribution's regional REST origin, OAC, and bucket policy source ARN. Check that `/404.html` is also present. Do not make S3 public or grant the deploy role content reads. Use [private log diagnostics](#troubleshooting-delivery-and-drift) when records are available.
+- If the origin is correct but the edge is stale, use the invalidation ID or read-only invalidation history to check whether the request was accepted, then wait for `Completed`. A CLI error or timeout is not proof that nothing was submitted. If nothing was submitted and the origin is verified, fix the failure and use the normal approved, serialized release flow. Do not issue repeated raw invalidations. A query string does not bypass this cache key.
+- Retest the exact affected paths after completion with a fresh client to rule out browser caching. If an error or bad release persists, stop and diagnose the origin, behavior, and cache headers; if needed, use the approved [rollback procedure](#rollback-and-cleanup) and redeploy the last known-good revision. Do not change traffic DNS to fix a staging issue.
 
 ### Metadata-only changes
 
@@ -403,7 +414,11 @@ An AccessDenied or ACL error is a signal to review the role, bucket ownership, a
 
 The checksum-verified s3deploy v2.16.0 release ran against Moto on loopback with 1,000 eligible objects and a fake invalidation command. Preview made no mutations; the sync skipped unchanged objects, updated a changed object, deleted a removed object, and excluded WebFinger. Metadata-only changes required `-force`. Offline tests exercise the helper's failure guards. No AWS account, CI runner, or CloudFront edge was involved.
 
-## Local checks (no AWS calls)
+## WP09 PR and local checks (no AWS calls)
+
+Ordinary PR checks cover CloudFormation lint, offline infrastructure tests (including security invariants and inline CloudFront rewrite behavior), workflow lint with `actionlint`, and a production Hugo build. They need no AWS credentials or OIDC token and do not create or execute change sets. Keep them separate from the approved main-only AWS preview.
+
+When updating tools, review the release notes and update the relevant pins and checksums together: the dev requirements for `cfn-lint`, the workflow pin for `actionlint`, `.hugo-version` for the deploy Hugo version, and any workflow-specific Hugo pin. Review the declared minimum in `hugo.yaml` if compatibility changes. Update action SHAs with the corresponding releases and rerun the affected offline checks in the PR. Keep local examples in sync with the workflows.
 
 Run these from the repository root:
 
@@ -418,6 +433,29 @@ PYTHONDONTWRITEBYTECODE=1 uv run --no-project --python 3.13 --with-requirements 
 Foundation run on 2026-11-28, about 3:27 PM America/Chicago: `cfn-lint` exited 0 and all six tests passed. These results do not cover WP05.
 
 WP05 verification at `4618e5b3e`: pinned `cfn-lint` passed and all 13 tests passed. See the evidence ledger for the separate AWS template validation result.
+
+## WP09 budget proposal and cost model
+
+The proposed `MonthlyCostBudget` (`AWS::Budgets::Budget`) tracks **monthly actual USD charges** without project or service filters. Two `GREATER_THAN` notifications email the approved recipient when tracked actual spend exceeds, not merely equals, each threshold. The defaults are **$5 and $10**; `BudgetUpperThresholdUsd` also sets the budget amount. Before any live configuration, the operator must check that both amounts are positive and the lower amount is strictly below the upper amount, confirm the billing scope and required `BudgetAlertEmail`, and explicitly approve the configuration. Review existing budgets first to avoid duplicate alerts. After approved configuration, verify the budget period, actual (not forecast) thresholds, billing scope, and recipient. No paid monitoring is part of this proposal.
+
+The budget does not isolate the site. In a member account it covers that member's billing view; in the management or payer account an unfiltered budget can cover consolidated charges across member accounts. Shared and unrelated charges in the applicable view can trigger it. Confirm which billing view applies before approval. AWS updates budget data about every 8 to 12 hours, with additional billing and notification lag possible. Alerts are not spending caps and do not stop traffic or charges. See [AWS Budgets guidance](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html).
+
+Use CloudFront **pay-as-you-go**, initially `PriceClass_All` unless measured traffic supports a cheaper class. This is not a CloudFront flat-rate plan. AWS documents monthly allowances of 1 TB transfer, 10 million eligible requests, and 2 million CloudFront Functions invocations, shared across the consolidated billing organization, not reserved for this site. Check remaining shared allowance and applicable rates before relying on it. See [pay-as-you-go pricing](https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/) and the [CloudFront FAQ](https://aws.amazon.com/cloudfront/faqs/).
+
+Example monthly estimate, assuming the shared allowances have room, S3 Standard in `us-east-1`, and stable volume:
+
+| Component | Assumed usage and estimated charge |
+|---|---|
+| CloudFront CDN | 30 GB viewer transfer and 300,000 eligible requests: $0 within the shared allowance; overage depends on usage and geography. |
+| CloudFront Functions | 300,000 invocations: $0 within the shared allowance. |
+| Invalidations | 20 releases with one `/*` path each: $0 if within the first 1,000 paths per account per month; $0.005 per extra path. A wildcard counts as one path. See [invalidation pricing](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PayingForInvalidation.html). |
+| S3 current content | 2 GB average at $0.023/GB-month: $0.046. |
+| S3 noncurrent content | 0.15 GB average at the default 7-day retention: about $0.0035. Larger or more frequent releases can increase this. |
+| S3 log retention | 0.25 GB new logs per month with 365-day retention: about 3 GB at steady state, or $0.069/month. The log bucket is not versioned. |
+| S3 requests | 12,000 PUT/LIST (including log writes) at $0.005/1,000 and 100,000 GET (including origin misses and log reads) at $0.0004/1,000: $0.10. |
+| Standard log delivery | JSON delivery to S3 has no additional delivery fee; S3 storage and requests above still apply, and Parquet conversion costs extra. See [standard logging](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/standard-logging.html). |
+
+That is about **$0.22/month** for the listed usage, before taxes, other account charges, or additional usage. It is not a zero-bill guarantee. See [S3 pricing](https://aws.amazon.com/s3/pricing/) and check actual usage, retention, and shared CloudFront headroom once staging is approved.
 
 ## AWS operator rules
 
@@ -489,6 +527,8 @@ Warning: `list-certificates` is a starting point, not a full inventory. Listing 
 
 Creating a change set needs explicit operator approval, even though nothing executes. Do not use `create-stack` or `deploy` without `--no-execute-changeset`. The change set is the only creation path in this runbook.
 
+The integrated WP09 template measured 20,143 bytes, below the 51,200-byte inline `TemplateBody` limit. Before creating a change set, rerun `wc -c < infrastructure/template.yaml` on the exact revision you will submit. If it exceeds that limit, stop and get approval for a separate S3-backed template submission procedure; do not stage a template in S3 without approval.
+
 ```bash
 aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
   --template-file infrastructure/template.yaml \
@@ -501,7 +541,7 @@ AWS CLI v2.38.0 `deploy` behavior, from reviewing the CLI source (not live verif
 
 | Stack state | Result | Meaning |
 |---|---|---|
-| Absent, or `REVIEW_IN_PROGRESS` | Exit 0, CREATE change set | First creation. Expect `Add` for every resource. |
+| Absent, or `REVIEW_IN_PROGRESS` | Exit 0, CREATE change set | First creation. Expect `Add` for every resource enabled by the supplied parameters, including `MonthlyCostBudget`. |
 | Existing and normal | Exit 0, UPDATE change set | Review every `Modify`, `Remove`, and replacement. |
 | No changes | Exit 0, no executable change set ID | Nothing to execute. Stop here. |
 | Other change set failure | Nonzero exit | Read the error and stop. |
@@ -526,10 +566,10 @@ aws cloudformation describe-change-set --region "$REGION" \
 Review checklist:
 
 - `Status` is `CREATE_COMPLETE` and `ExecutionStatus` is `AVAILABLE`.
-- On CREATE, every action is `Add`.
+- On CREATE, every action is `Add`. Confirm `MonthlyCostBudget` is present as `AWS::Budgets::Budget`. On the first UPDATE introducing WP09 to a stack without it, expect an `Add` for that budget as well.
 - On UPDATE, stop for any `Replacement` of `True` or `Conditional`, any `Remove`, any new IAM resource or policy, or any new paid service. Do not go on to execution until the operator reviews it.
 - The change set has no policy flag. Set the stack policy in a separate step (see below).
-- Cost: the change set does not show cost. Review both S3 buckets (storage and requests) and the WP05 CloudFront usage. The ACM certificate is free only if it is a public, non-exportable certificate used with ACM-integrated AWS services. Confirm this against current AWS pricing. Cost budgeting is deferred.
+- Cost: the change set does not show cost. Review the [budget proposal and cost model](#wp09-budget-proposal-and-cost-model), including the operator-approved recipient and thresholds. The ACM certificate is free only if it is a public, non-exportable certificate used with ACM-integrated AWS services. Confirm this against current AWS pricing.
 
 IAM capabilities: WP02 to WP06 do not need a capability. WP07 adds a deployment role with no `RoleName`, so the proposal command above passes `--capabilities CAPABILITY_IAM`. Do not add `CAPABILITY_NAMED_IAM` unless a later change gives a role or policy an explicit name. The capability flag does not authorize execution; the execution gate still applies.
 
@@ -766,7 +806,7 @@ aws cloudformation describe-stack-resource-drifts --region "$REGION" --stack-nam
 
 Limits: drift detection covers only the resource types and properties that CloudFormation supports. `NOT_CHECKED` means the resource was not checked. A clean result does not prove that the stack matches the template.
 
-## Evidence ledger (as of 2026-11-29)
+## Evidence ledger (historical snapshot as of 2026-11-29)
 
 | Area | Status | Evidence |
 |---|---|---|
@@ -784,7 +824,7 @@ Limits: drift detection covers only the resource types and properties that Cloud
 | Traffic DNS and GitHub variables | Deferred beyond WP07 | No GitHub variables set and no traffic DNS change. |
 | Budgets and PR CI | Deferred | No changes made |
 
-The existing AWS resources in discovery are not migration resources. None of the new controls have been deployed by this work. This guide does not claim that the WP06/WP07 template changes are applied, or that the WP08 uploader or any later work package has run in CI or against live AWS.
+The ledger preserves what was recorded at the time, including deferrals that WP09 now addresses. Existing AWS resources in discovery are not migration resources. See the status above for current scope. This guide does not claim WP09 CI results or live deployment evidence.
 
 ## Open items
 
@@ -796,6 +836,6 @@ The existing AWS resources in discovery are not migration resources. None of the
 - Verify the deployment role's temporary `PreviewOnlyDeny` blocks mutations even without `-try`. Before approving live, remove the deny through a separately approved CloudFormation change set. Do not bypass it.
 - Confirm the Porkbun TTLs and export the full zone, including MX and TXT records, before WP11.
 - Resolve the [WP05 `www` redirect and CAA gates](#wp05-cloudfront-design) before enabling `www`.
-- Define a cost budget. Cost budgeting is deferred.
+- Confirm the budget account, email, and thresholds, obtain approval before any live configuration, and verify the resulting scope and settings after execution.
 - Decide on an ignore rule for real parameter files if one is ever kept in the repository. `.gitignore` does not change in WP05.
 - Confirm the GitHub Pages scheduled run time in the Actions history (see the baseline).
