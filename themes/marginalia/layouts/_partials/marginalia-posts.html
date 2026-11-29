@@ -1,0 +1,7 @@
+<div class="post-list">
+{{ range . }}<article class="post-preview">
+  {{ if not .Date.IsZero }}{{ partial "marginalia-date.html" . }}{{ end }}
+  <h2><a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a></h2>
+  {{ with .Description | default .Summary | plainify }}<p>{{ . | truncate 300 }}</p>{{ end }}
+</article>{{ end }}
+</div>

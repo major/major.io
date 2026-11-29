@@ -1,0 +1,11 @@
+{{ define "main" }}
+<article>
+  <header class="article-header">
+    {{ if and (eq .Section "posts") (not .Date.IsZero) }}{{ partial "marginalia-date.html" . }}{{ end }}
+    <h1>{{ .Title }}</h1>
+  </header>
+  {{ if and .Params.toc .TableOfContents }}<details class="toc"><summary>{{ site.Params.toctitle | default "Table of contents" }}</summary>{{ .TableOfContents }}</details>{{ end }}
+  <div class="prose">{{ .Content }}</div>
+  {{ with .GetTerms "tags" }}<footer class="post-tags"><span class="muted">Topics:</span> {{ range . }}<a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a> {{ end }}</footer>{{ end }}
+</article>
+{{ end }}

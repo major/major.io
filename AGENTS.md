@@ -2,15 +2,15 @@
 
 ## Project shape
 - This repo is a Hugo static site for `https://major.io/`; `hugo.yaml` is the source of truth.
-- Hugo 0.170.0 and later have one edition. Earlier versions had a separate Extended edition. `.hugo-version` pins the deploy version, while `hugo.yaml` declares the minimum supported version. `hugoVersion.extended` in `hugo.yaml` is deprecated and has no effect.
-- The PaperMod theme is a Hugo module in `go.mod`; the Go module exists for theme/module management, not application code.
-- Posts live under `content/posts/` as page bundles like `content/posts/2026/example-slug/index.md`; keep post assets beside `index.md` and use front matter `cover.image` with `cover.relative: true` for bundled images.
+- Hugo 0.170.0 and later have one edition. Earlier versions had a separate Extended edition. `.hugo-version` pins the deploy version, while `hugo.yaml` declares the minimum supported version.
+- Marginalia is a local theme in `themes/marginalia/`. The old Go module files are retained for rollback; Hugo does not import Terminal.
+- Posts live under `content/posts/` as page bundles like `content/posts/2026/example-slug/index.md`. Keep assets beside `index.md` and reference bundled images from the post body. Marginalia does not render front matter covers.
 
 ## Commands
 - Production build command, also used by PR CI (the Hugo versions differ; see the Hugo bullets above): `HUGO_ENVIRONMENT=production HUGO_ENV=production hugo --gc --minify`.
 - If only the downloaded CI binary is available, CI runs `./hugo --gc --minify` after fetching the `hugo_extended_*` archive. For Hugo 0.170.0 and later, that name is a legacy alias for the single edition.
 - Cloudflare Pages uses `sh scripts/build-cloudflare.sh`; it downloads the `hugo_extended_*` archive for the version in `.hugo-version`, uses `CF_PAGES_URL` as `--baseURL` when present, and writes `public/`.
-- There is no site test, lint, pre-commit, Makefile, justfile, or Taskfile suite. Verify content and theme changes with a Hugo build. The `infrastructure/` checks are listed under AWS migration below.
+- Verify content and theme changes with a production Hugo build followed by `python3 scripts/check-marginalia.py`. PR CI runs the same smoke check after building. There is no site lint, pre-commit, Makefile, justfile, or Taskfile suite. The `infrastructure/` checks are listed under AWS migration below.
 
 ## Build and deploy gotchas
 - GitHub Pages deploys daily at 6:17 AM Eastern using `timezone: America/New_York` in `.github/workflows/github_pages.yml`; GitHub can delay scheduled runs.
@@ -20,9 +20,10 @@
 - Generated or local-only paths are ignored: `public/`, `resources/_gen/`, `.hugo_build.lock`, `.wrangler`, `.dev.vars*`, and `.env*`.
 
 ## Custom theme surface
-- `layouts/_default/rss.xml` overrides PaperMod RSS and emits full post content in `<description>`.
-- `layouts/partials/extend_head.html` preloads local fonts from `static/fonts/`.
-- PaperMod CSS overrides belong in `assets/css/extended/`; current overrides define local fonts, show cover images on tag pages, and widen `--main-width` to `840px`.
+- `layouts/rss.xml` emits full post content in `<description>`; retain existing feeds and aliases.
+- `themes/marginalia/` owns the HTML, CSS, and theme-switching script. Legacy Terminal CSS and head partials are unreferenced; do not load old web fonts.
+- Marginalia self-hosts only regular Latin Source Serif 4 from `@fontsource/source-serif-4@5.3.1` and a regular Latin Iosevka subset from `@fontsource/iosevka@5.3.0` for monospace. Keep their licenses alongside them, use CSS-relative URLs with `font-display: swap`, and do not preload them. See the theme README for the subset command.
+- Keep homepage HTML and referenced local assets, counting each font once, below 100,000 bytes uncompressed. Combined fonts may use at most 40,000 bytes. Use a browser to verify both color schemes and mobile layout; the smoke check is not a network waterfall test.
 
 ## AWS migration (`infrastructure/`)
 - Partial and not applied. Do not apply the partial template. Read-only discovery on 2026-11-28 found no `major-io` stack and confirmed that GitHub Pages, not Cloudflare, serves production. The old CloudFront distribution holds `major.io` but does not serve production traffic. First approved staging execution is WP10; traffic DNS stays behind WP11.

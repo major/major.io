@@ -1,0 +1,9 @@
+{{ define "main" }}
+<h1>{{ .Title }}</h1>
+{{ .Content }}
+{{ range (where site.RegularPages "Section" "posts").GroupByDate "2006" }}
+<section><h2>{{ .Key }}</h2><ul class="archive-list">
+{{ range .Pages }}<li>{{ partial "marginalia-date.html" . }} <a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a></li>{{ end }}
+</ul></section>
+{{ end }}
+{{ end }}

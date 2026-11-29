@@ -1,0 +1,10 @@
+{{- $id := "" -}}
+{{- if .IsNamedParams -}}{{- $id = .Get "id" -}}{{- else -}}{{- $id = .Get 0 -}}{{- end -}}
+{{- if $id -}}
+  {{- $autoplay := and .IsNamedParams (eq (.Get "autoplay") "true") -}}
+  {{- $embed := printf "https://www.youtube-nocookie.com/embed/%s" (urlquery $id) -}}
+  {{- if $autoplay -}}{{- $embed = printf "%s?autoplay=1&mute=1" $embed -}}{{- end -}}
+  {{- $placeholder := printf `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>YouTube video</title><style>body{display:grid;place-items:center;min-height:100vh;margin:0;font:1rem system-ui;text-align:center}</style><a href="%s">Load YouTube player</a></html>` (htmlEscape $embed) -}}
+  <iframe title="YouTube video player" srcdoc="{{ $placeholder }}" {{ if $autoplay }}allow="autoplay https://www.youtube-nocookie.com" {{ end }}allowfullscreen style="display:block;box-sizing:border-box;width:100%;aspect-ratio:16/9"></iframe>
+  <p><a href="https://www.youtube.com/watch?v={{ $id }}">Watch this video on YouTube</a></p>
+{{- end -}}

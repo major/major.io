@@ -39,6 +39,9 @@ jobs:
           HUGO_ENV: production
         run: ./hugo --gc --minify
 
+      - name: Check Marginalia output
+        run: python3 scripts/check-marginalia.py
+
   infrastructure:
     runs-on: ubuntu-latest
     steps:
