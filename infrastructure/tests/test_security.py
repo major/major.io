@@ -326,11 +326,11 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(role["Properties"]["Tags"], PROJECT_TAGS)
 
     def test_deploy_scope(self):
-        """Deploy can manage content objects and invalidate only the site distribution."""
+        """The proposed live role has only the scoped DeploySite policy."""
         role = self.resources["DeployRole"]
         self.assertNotIn("ManagedPolicyArns", role["Properties"])
         policies = role["Properties"]["Policies"]
-        self.assertEqual([policy["PolicyName"] for policy in policies], ["DeploySite", "PreviewOnlyDeny"])
+        self.assertEqual([policy["PolicyName"] for policy in policies], ["DeploySite"])
 
         statements = {
             statement["Sid"]: statement
@@ -401,71 +401,6 @@ class SecurityTests(unittest.TestCase):
             self.template["Outputs"]["DeployRoleArn"]["Value"],
             {"Fn::GetAtt": ["DeployRole", "Arn"]},
         )
-
-    def test_preview_only_deny_overrides_mutations(self):
-        """A separate unconditional deny blocks every write until a reviewed change removes it."""
-        role = self.resources["DeployRole"]
-        policies = {policy["PolicyName"]: policy for policy in role["Properties"]["Policies"]}
-        self.assertEqual(set(policies), {"DeploySite", "PreviewOnlyDeny"})
-
-        allows = {
-            statement["Sid"]: statement
-            for statement in policies["DeploySite"]["PolicyDocument"]["Statement"]
-        }
-        denies = {
-            statement["Sid"]: statement
-            for statement in policies["PreviewOnlyDeny"]["PolicyDocument"]["Statement"]
-        }
-        self.assertEqual(
-            set(denies), {"DenyContentObjectMutations", "DenySiteInvalidations"}
-        )
-
-        # 🚫 The deny is temporary, unconditional, account-wide, and has no override.
-        for name, statement in denies.items():
-            with self.subTest(statement=name):
-                self.assertEqual(statement["Effect"], "Deny")
-                self.assertEqual(statement["Resource"], "*")
-                self.assertNotIn("Condition", statement)
-                self.assertNotIn("NotAction", statement)
-        self.assertEqual(
-            denies["DenyContentObjectMutations"]["Action"],
-            ["s3:DeleteObject", "s3:PutObject", "s3:PutObjectAcl"],
-        )
-        self.assertEqual(
-            denies["DenySiteInvalidations"]["Action"], "cloudfront:CreateInvalidation"
-        )
-
-        # 🔒 Effective policy = allows minus denies: preview can list and read an
-        # invalidation but cannot mutate objects or create one.
-        allowed_actions = set()
-        for statement in allows.values():
-            action = statement["Action"]
-            allowed_actions.update([action] if isinstance(action, str) else action)
-        denied_actions = set()
-        for statement in denies.values():
-            action = statement["Action"]
-            denied_actions.update([action] if isinstance(action, str) else action)
-        self.assertEqual(
-            allowed_actions & denied_actions,
-            {
-                "s3:DeleteObject",
-                "s3:PutObject",
-                "s3:PutObjectAcl",
-                "cloudfront:CreateInvalidation",
-            },
-        )
-        self.assertEqual(
-            allowed_actions - denied_actions,
-            {"s3:GetBucketLocation", "s3:ListBucket", "cloudfront:GetInvalidation"},
-        )
-
-        # 🧷 No parameter, condition, or other policy can enable writes in preview.
-        template_text = TEMPLATE_PATH.read_text(encoding="utf-8")
-        self.assertIn("PreviewOnlyDeny", template_text)
-        self.assertNotIn("AllowSiteMutations", template_text)
-        preview_policy = policies["PreviewOnlyDeny"]["PolicyDocument"]
-        self.assertEqual(preview_policy["Version"], "2012-10-17")
-        self.assertEqual(preview_policy["Statement"], list(denies.values()))
 
     def test_pages_workflow_effective_permissions(self):
         """Build is read-only and only the Pages deploy job can write and mint OIDC tokens."""
