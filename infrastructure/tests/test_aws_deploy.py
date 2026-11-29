@@ -586,12 +586,14 @@ class WorkflowTests(unittest.TestCase):
         deploy_names = [step["name"] for step in jobs["deploy"]["steps"]]
         self.assertLess(deploy_names.index("Download site artifact"), deploy_names.index("Deploy site"))
 
-    def test_workflow_is_manual_main_only_and_validates_mode(self):
-        """Require an exact dispatch mode before any credential step."""
-        text = WORKFLOW_PATH.read_text()
-        workflow = yaml.safe_load(text)
+    def test_workflow_triggers(self):
+        """Publish on main pushes and the Pages schedule, and keep manual preview as default."""
+        workflow = yaml.safe_load(WORKFLOW_PATH.read_text())
         triggers = workflow.get("on", workflow.get(True))
-        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        self.assertEqual(set(triggers), {"push", "schedule", "workflow_dispatch"})
+        self.assertEqual(triggers["push"], {"branches": ["main"]})
+        pages = yaml.safe_load(WORKFLOW_PATH.with_name("github_pages.yml").read_text())
+        self.assertEqual(triggers["schedule"], pages.get("on", pages.get(True))["schedule"])
         self.assertEqual(
             triggers["workflow_dispatch"],
             {"inputs": {"mode": {
@@ -602,6 +604,11 @@ class WorkflowTests(unittest.TestCase):
                 "options": ["preview", "live"],
             }}},
         )
+
+    def test_workflow_is_main_only_and_uses_validated_mode(self):
+        """Route credentials and deployment through the same validated mode."""
+        text = WORKFLOW_PATH.read_text()
+        workflow = yaml.safe_load(text)
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         self.assertEqual(workflow["concurrency"]["group"], "aws-production")
         self.assertFalse(workflow["concurrency"]["cancel-in-progress"])
@@ -656,7 +663,11 @@ class WorkflowTests(unittest.TestCase):
 
         self.assertNotIn("${{ secrets.", text)
         validate = deploy_steps["Validate deployment mode"]
-        self.assertEqual(validate["env"], {"DEPLOY_MODE": "${{ inputs.mode }}"})
+        self.assertEqual(validate["env"], {
+            "DEPLOY_EVENT": "${{ github.event_name }}",
+            "DEPLOY_MODE": "${{ inputs.mode }}",
+        })
+        mode_output = f"steps.{validate['id']}.outputs.mode"
         self.assertNotIn("${{", validate["run"])
         self.assertNotIn("continue-on-error", validate)
         credential_steps = [
@@ -666,7 +677,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(credential_steps), 2)
         for mode, step in zip(("preview", "live"), credential_steps, strict=True):
             self.assertLess(deploy["steps"].index(validate), deploy["steps"].index(step))
-            self.assertEqual(step["if"], f"inputs.mode == '{mode}'")
+            self.assertEqual(step["if"], f"{mode_output} == '{mode}'")
             credentials = step["with"]
             self.assertEqual(credentials["role-to-assume"], "${{ vars.AWS_DEPLOY_ROLE_ARN }}")
             self.assertEqual(credentials["aws-region"], "us-east-1")
@@ -674,20 +685,11 @@ class WorkflowTests(unittest.TestCase):
             if mode == "live":
                 self.assertNotIn("inline-session-policy", credentials)
 
-        for mode in ("preview", "live", "LIVE", "wrong", "", None):
-            with self.subTest(mode=mode):
-                env = {} if mode is None else {"DEPLOY_MODE": mode}
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c", validate["run"]],
-                    env=env, capture_output=True, text=True, timeout=5,
-                )
-                self.assertEqual(result.returncode == 0, mode in ("preview", "live"))
-
         deployment = deploy_steps["Deploy site"]
         self.assertEqual(
             deployment["env"],
             {
-                "DEPLOY_MODE": "${{ inputs.mode }}",
+                "DEPLOY_MODE": "${{ " + mode_output + " }}",
                 "AWS_REGION": "${{ vars.AWS_REGION }}",
                 "AWS_CONTENT_BUCKET": "${{ vars.AWS_CONTENT_BUCKET }}",
                 "AWS_CLOUDFRONT_DISTRIBUTION_ID": "${{ vars.AWS_CLOUDFRONT_DISTRIBUTION_ID }}",
@@ -697,10 +699,43 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("${{", deployment["run"])
         self.assertTrue(os.access(HELPER, os.X_OK))
 
+    def test_workflow_resolves_deployment_mode(self):
+        """Execute validation and check that only accepted events emit a mode."""
+        steps = yaml.safe_load(WORKFLOW_PATH.read_text())["jobs"]["deploy"]["steps"]
+        validate = next(step for step in steps if step["name"] == "Validate deployment mode")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "github-output"
+            for event, mode, expected in (
+                ("push", None, "live"),
+                ("schedule", "", "live"),
+                ("push", "preview", "live"),
+                ("workflow_dispatch", "preview", "preview"),
+                ("workflow_dispatch", "live", "live"),
+                ("workflow_dispatch", "LIVE", None),
+                ("workflow_dispatch", "wrong", None),
+                ("workflow_dispatch", "", None),
+                ("workflow_dispatch", None, None),
+                ("pull_request", "live", None),
+                (None, "live", None),
+            ):
+                with self.subTest(event=event, mode=mode):
+                    output.write_text("")
+                    env = {"GITHUB_OUTPUT": str(output)}
+                    if event is not None:
+                        env["DEPLOY_EVENT"] = event
+                    if mode is not None:
+                        env["DEPLOY_MODE"] = mode
+                    result = subprocess.run(
+                        ["bash", "-eo", "pipefail", "-c", validate["run"]],
+                        env=env, capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                    self.assertEqual(output.read_text(), f"mode={expected}\n" if expected else "")
+
     def test_preview_session_is_read_only(self):
         """Preview can only locate and list the configured content bucket."""
         steps = yaml.safe_load(WORKFLOW_PATH.read_text())["jobs"]["deploy"]["steps"]
-        preview = next((step for step in steps if step.get("if") == "inputs.mode == 'preview'"), None)
+        preview = next((step for step in steps if step["name"] == "Configure preview AWS credentials"), None)
         self.assertIsNotNone(preview, "missing preview-specific credentials")
         policy = preview["with"]["inline-session-policy"]
         bucket_arn = "${{ toJSON(format('arn:aws:s3:::{0}', vars.AWS_CONTENT_BUCKET)) }}"
