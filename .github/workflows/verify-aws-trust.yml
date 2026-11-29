@@ -1,0 +1,87 @@
+name: Verify AWS OIDC trust denials
+
+on:
+  push:
+    branches: [aws/verify-oidc-denials]
+  pull_request:
+    paths: [.github/workflows/verify-aws-trust.yml]
+  workflow_dispatch:
+
+jobs:
+  verify-denial:
+    if: github.repository == 'major/major.io' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    env:
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      AWS_MAX_ATTEMPTS: '1'
+    steps:
+      - name: Verify the selected STS denial
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          import urllib.parse
+          import urllib.request
+
+          role = os.environ["AWS_DEPLOY_ROLE_ARN"]
+          if not role:
+              raise SystemExit("Missing AWS_DEPLOY_ROLE_ARN")
+
+          case, subject, audience = {
+              "push": ("branch subject", "ref:refs/heads/aws/verify-oidc-denials", "sts.amazonaws.com"),
+              "pull_request": ("PR subject", "pull_request", "sts.amazonaws.com"),
+              "workflow_dispatch": ("wrong audience", "ref:refs/heads/main", "aws-trust-diagnostic.invalid"),
+          }[os.environ["GITHUB_EVENT_NAME"]]
+
+          try:
+              endpoint = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+              request = urllib.request.Request(
+                  endpoint + "&" + urllib.parse.urlencode({"audience": audience}),
+                  headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
+              )
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  token = json.load(response)["value"]
+              payload = token.split(".")[1]
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+          except Exception:
+              raise SystemExit(f"{case}: OIDC token acquisition or decoding failed")
+
+          if claims.get("sub") != f"repo:major/major.io:{subject}" or claims.get("aud") != audience:
+              raise SystemExit(f"{case}: OIDC subject or audience did not match")
+
+          try:
+              # 🔒 The token stays in a private file; neither AWS output stream is printed.
+              with tempfile.NamedTemporaryFile(mode="w") as token_file:
+                  token_file.write(token)
+                  token_file.flush()
+                  result = subprocess.run(
+                      ["aws", "sts", "assume-role-with-web-identity",
+                       "--region", "us-east-1", "--no-cli-pager", "--no-sign-request",
+                       "--role-arn", role, "--role-session-name", "verify-oidc-denial",
+                       "--web-identity-token", f"file://{token_file.name}"],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30,
+                  )
+          except (OSError, subprocess.TimeoutExpired):
+              raise SystemExit(f"{case}: STS invocation failed")
+
+          if result.returncode == 0:
+              raise SystemExit(f"{case}: STS unexpectedly issued credentials")
+          error = re.fullmatch(
+              rb"\s*(?:aws: \[ERROR\]: )?An error occurred \(([^)\r\n]+)\) when calling the AssumeRoleWithWebIdentity operation: ([^\r\n]+)\s*",
+              result.stderr,
+          )
+          if not error or not (
+              error[1] == b"AccessDenied"
+              or (case == "wrong audience" and error[1] == b"InvalidIdentityToken"
+                  and error[2] == b"Incorrect token audience")
+          ):
+              raise SystemExit(f"{case}: STS did not return the expected denial")
+          print(f"{case}: STS returned the expected {error[1].decode()} denial")
+          PY
