@@ -1,0 +1,130 @@
+name: Deploy to AWS
+
+# 🚀 Manual dispatch only, and preview only for now: the deploy job runs
+# scripts/deploy-aws.sh with --mode preview, which passes s3deploy -try and
+# changes nothing remotely. Live uploads need a reviewed edit to this step.
+on:
+  workflow_dispatch:
+
+# 🔐 Read the checkout only; no job inherits a write scope.
+permissions:
+  contents: read
+
+# 🚦 Serialize releases and never cancel one that is in flight.
+concurrency:
+  group: aws-production
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  S3DEPLOY_VERSION: "2.16.0"
+  S3DEPLOY_SHA256: "66ea2e9fe04b28784899c9d76c3813ffcd39ae602cc3933b205daa23a553f6dc"
+
+jobs:
+  # 🧱 Build without a cloud identity. Hugo, Go, and the build cache never see
+  # an OIDC token; the finished site leaves this job as data only.
+  build:
+    # 🛡️ The deployment role trusts only this repository and main.
+    if: github.repository == 'major/major.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: stable
+
+      - name: Setup Hugo
+        run: |
+          HUGO_VERSION=$(cat .hugo-version)
+          HUGO_DOWNLOAD_URL="https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --retry 5 "$HUGO_DOWNLOAD_URL" | tar xz hugo
+          ./hugo version
+
+      - name: Cache Hugo resources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: resources
+          key: hugo-resources-${{ hashFiles('assets/**', 'hugo.yaml') }}
+          restore-keys: |
+            hugo-resources-
+
+      - name: Build with Hugo
+        env:
+          HUGO_ENVIRONMENT: production
+          HUGO_ENV: production
+        run: ./hugo --gc --minify --cleanDestinationDir --baseURL "https://major.io/"
+
+      - name: Fix RSS feed
+        run: |
+          mkdir -p public/feed
+          cp public/index.xml public/feed/index.xml
+
+      # 🔎 Reject unsafe trees before the artifact uploader follows symlinks.
+      - name: Validate site before packaging
+        run: scripts/deploy-aws.sh --mode validate
+
+      # 📦 Hidden files stay out: the helper counts and uploads only visible
+      # regular files, so build and deploy agree on the exact object set.
+      - name: Upload site artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: public
+          path: public/
+          include-hidden-files: false
+          if-no-files-found: error
+
+  # ☁️ Consume the built site as data and run the preview. This job alone can
+  # mint an OIDC token; it never runs build tools or cached executables.
+  deploy:
+    needs: build
+    if: github.repository == 'major/major.io' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download site artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: public
+          path: public
+
+      # 🧾 Download the pinned archive fresh on every run and verify a fixed
+      # digest. A cache could be poisoned and must never feed this job.
+      - name: Download s3deploy
+        working-directory: ${{ runner.temp }}
+        run: |
+          ARCHIVE="s3deploy_${S3DEPLOY_VERSION}_linux-amd64.tar.gz"
+          RELEASE_URL="https://github.com/bep/s3deploy/releases/download/v${S3DEPLOY_VERSION}"
+          curl --fail --silent --show-error --location --retry 5 --output "$ARCHIVE" "$RELEASE_URL/$ARCHIVE"
+          printf '%s  %s\n' "$S3DEPLOY_SHA256" "$ARCHIVE" | sha256sum --check --strict -
+          tar xzf "$ARCHIVE" s3deploy
+          chmod +x s3deploy
+
+      # 🔑 Short-lived OIDC credentials only. The STS call is pinned to us-east-1;
+      # the deploy step below still fails closed unless AWS_REGION is us-east-1.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      # 👀 Preview only: -try reports what would change and writes nothing remotely.
+      - name: Preview deployment
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_CONTENT_BUCKET: ${{ vars.AWS_CONTENT_BUCKET }}
+          AWS_CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.AWS_CLOUDFRONT_DISTRIBUTION_ID }}
+          S3DEPLOY_BIN: ${{ runner.temp }}/s3deploy
+        run: scripts/deploy-aws.sh --mode preview

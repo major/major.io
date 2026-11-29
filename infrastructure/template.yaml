@@ -470,6 +470,24 @@ Resources:
                   - cloudfront:CreateInvalidation
                   - cloudfront:GetInvalidation
                 Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
+        # 🚫 TEMPORARY preview-only gate. This unconditional deny overrides every
+        # write grant above until a separately reviewed change set removes it.
+        # Do not parameterize, condition, or reduce it to unblock a deploy.
+        - PolicyName: PreviewOnlyDeny
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DenyContentObjectMutations
+                Effect: Deny
+                Action:
+                  - s3:DeleteObject
+                  - s3:PutObject
+                  - s3:PutObjectAcl
+                Resource: "*"
+              - Sid: DenySiteInvalidations
+                Effect: Deny
+                Action: cloudfront:CreateInvalidation
+                Resource: "*"
       Tags:
         - Key: Project
           Value: !Ref AWS::StackName
