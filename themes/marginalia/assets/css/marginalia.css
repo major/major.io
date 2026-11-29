@@ -47,9 +47,10 @@ a:hover { text-decoration-thickness: .12em; }
 .site-header, .site-footer, .post-date, .post-tags, .pagination, .muted { font: .875rem/1.5 var(--sans); }
 .site-header { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; padding-bottom: .8rem; border-bottom: 1px solid var(--border); }
 .brand { font: bold 1.35rem/1.2 var(--serif); color: var(--fg); text-decoration: none; margin-inline-end: auto; }
-.site-header nav, #theme-controls { display: flex; gap: .2rem .8rem; flex-wrap: wrap; align-items: center; }
+.site-header nav { display: flex; gap: .2rem .8rem; flex-wrap: wrap; align-items: center; }
 .site-header nav a { display: inline-block; padding-block: .45rem; }
 button { font: inherit; color: var(--link); background: transparent; border: 1px solid var(--border); border-radius: .25rem; padding: .35rem .5rem; min-height: 2.5rem; cursor: pointer; }
+#theme-select { width: 5rem; max-width: 100%; font: inherit; color: var(--fg); background-color: var(--bg); border: 1px solid var(--border); border-radius: .25rem; padding-inline-start: .35rem; min-height: 2.25rem; cursor: pointer; }
 .site-footer { margin-top: 3rem; padding-block: 1rem; border-top: 1px solid var(--border); color: var(--muted); }
 main { padding-block: 1.5rem; }
 h1,h2,h3,h4,h5,h6 { line-height: 1.25; font-weight: 600; margin: 1.6em 0 .55em; }
@@ -101,5 +102,15 @@ hr { border: 0; border-top: 1px solid var(--border); margin-block: 2rem; }
   .post-toc-inline { display: none; }
 }
 summary { cursor: pointer; }
-@media (max-width: 32rem) { body { padding: 1rem; } .archive-list li { grid-template-columns: 1fr; gap: 0; } }
+@media (max-width: 32rem) {
+  body { padding: 1rem; }
+  .site-header, .site-header nav { column-gap: .4rem; }
+  .archive-list li { grid-template-columns: 1fr; gap: 0; }
+}
+@media (max-width: 27rem) {
+  .site-header { font-size: .75rem; }
+  .site-header, .site-header nav { column-gap: .35rem; }
+  .brand { font-size: 1rem; }
+  #theme-select { width: 4.5rem; }
+}
 @media print { .site-header,.site-footer,.pagination,.skip { display: none; } html { background: white; color: black; } a { color: black; } body { max-width: none; } }

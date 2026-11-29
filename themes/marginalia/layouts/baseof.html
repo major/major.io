@@ -9,7 +9,11 @@
     {{ range site.Menus.main }}<a href="{{ .URL | relURL }}">{{ .Name }}</a>{{ end }}
     {{ with site.Home.OutputFormats.Get "RSS" }}<a href="{{ .RelPermalink }}">RSS</a>{{ end }}
   </nav>
-  <div id="theme-controls" hidden><button type="button" id="theme-toggle">Theme</button><button type="button" id="theme-reset" hidden>Auto</button></div>
+  <select id="theme-select" aria-label="Color theme" hidden>
+    <option value="system">System</option>
+    <option value="light">Light</option>
+    <option value="dark">Dark</option>
+  </select>
 </header>
 <main id="main" tabindex="-1">{{ block "main" . }}{{ end }}</main>
 <footer class="site-footer">{{ with site.Copyright }}{{ . | safeHTML }} · {{ end }}<a href="{{ "archives/" | relURL }}">Archives</a> · <a href="{{ "index.xml" | relURL }}">RSS</a></footer>
