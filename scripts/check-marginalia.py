@@ -133,24 +133,24 @@ def check_post_navigation():
             nav for nav in re.findall(nav_pattern, html, re.S)
             if Page(nav).starts[0][1].get('aria-label') == 'Post navigation'
         ]
-        expected = {}
-        for offset, rel, label in ((1, 'prev', 'Previous post'), (-1, 'next', 'Next post')):
+        expected = []
+        for offset, rel, label in ((-1, 'next', 'Next post'), (1, 'prev', 'Previous post')):
             neighbor = index + offset
             if 0 <= neighbor < len(posts):
                 target = posts[neighbor]
                 target_page = Page(
                     (ROOT / unquote(urlsplit(target).path).lstrip('/') / 'index.html').read_text()
                 )
-                expected[rel] = (target, f'{label}: {target_page.h1_texts[0]}')
+                expected.append((rel, target, f'{label}: {target_page.h1_texts[0]}'))
 
         assert len(navs) == 1, f'{path} needs one named post navigation landmark'
         links = re.findall(r'(<a\b[^>]*>)(.*?)</a>', navs[0], re.S)
         assert len(links) == len(expected), f'{path} has the wrong number of neighbor links'
-        actual = {}
+        actual = []
         for start, body in links:
             attrs = Page(start).starts[0][1]
             text = ' '.join(unescape(re.sub(r'<[^>]+>', '', body)).split())
-            actual[attrs.get('rel')] = (attrs.get('href'), text)
+            actual.append((attrs.get('rel'), attrs.get('href'), text))
         assert actual == expected, f'{path} has unexpected neighbors: {actual}'
         assert all(
             'disabled' not in attrs and attrs.get('aria-disabled') != 'true'
