@@ -67,8 +67,8 @@ p { margin-block: 0 1em; }
 .post-preview p { margin: 0; }
 .article-header { margin-bottom: 1.8rem; }
 .article-header h1 { margin-top: .4rem; }
-.post-tags { margin-top: 2rem; border-top: 1px solid var(--border); padding-top: 1rem; }
-.post-tags a { display: inline-block; margin-inline-end: .7rem; }
+.article-header h1:has(+ .post-tags) { margin-bottom: .25rem; }
+.post-tags { margin: 0; color: var(--muted); font-size: .9rem; }
 .pagination { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: center; margin-top: 1.5rem; }
 .archive-list { padding: 0; list-style: none; }
 .archive-list li { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .7rem; margin-block: .5rem; align-items: baseline; }

@@ -97,6 +97,11 @@ def check_nested_post_toc():
     disclosure = re.search(r'<details\b([^>]*)><summary>On this page</summary>(.*?)</details>', html, re.S)
     assert disclosure and not re.search(r'\bopen\b', disclosure[1]), 'TOC disclosure must start closed'
     intro = html.index('I recently finished reading')
+    assert re.search(
+        r'</h1>\s*<p\b[^>]*>Topics: <a href=["\']?/tags/advice/["\']?>Advice</a>, '
+        r'<a href=["\']?/tags/books/["\']?>Books</a>\s*(?:</p>\s*)?</header>',
+        html[:intro],
+    ), 'Topics must follow the post title with linked tags separated by comma and space'
     assert intro < disclosure.start() and re.match(
         r'\s*<h1\b[^>]*\bid=["\']?what-made-charlie-different\b', html[disclosure.end():]
     ), 'Disclosure must sit between the introduction and the first section'
