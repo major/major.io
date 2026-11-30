@@ -134,14 +134,14 @@ def check_post_navigation():
             if Page(nav).starts[0][1].get('aria-label') == 'Post navigation'
         ]
         expected = {}
-        for offset, rel, direction in ((1, 'prev', 'Older'), (-1, 'next', 'Newer')):
+        for offset, rel, label in ((1, 'prev', 'Previous post'), (-1, 'next', 'Next post')):
             neighbor = index + offset
             if 0 <= neighbor < len(posts):
                 target = posts[neighbor]
                 target_page = Page(
                     (ROOT / unquote(urlsplit(target).path).lstrip('/') / 'index.html').read_text()
                 )
-                expected[rel] = (target, f'{direction}: {target_page.h1_texts[0]}')
+                expected[rel] = (target, f'{label}: {target_page.h1_texts[0]}')
 
         assert len(navs) == 1, f'{path} needs one named post navigation landmark'
         links = re.findall(r'(<a\b[^>]*>)(.*?)</a>', navs[0], re.S)

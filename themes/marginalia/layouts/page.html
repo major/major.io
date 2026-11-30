@@ -36,8 +36,8 @@
     {{ if or $older $newer }}
       <nav aria-label="Post navigation">
         <ul>
-          {{ with $older }}<li><a href="{{ .RelPermalink }}" rel="prev">Older: {{ .Title }}</a></li>{{ end }}
-          {{ with $newer }}<li><a href="{{ .RelPermalink }}" rel="next">Newer: {{ .Title }}</a></li>{{ end }}
+          {{ with $older }}<li><a href="{{ .RelPermalink }}" rel="prev">Previous post: {{ .Title }}</a></li>{{ end }}
+          {{ with $newer }}<li><a href="{{ .RelPermalink }}" rel="next">Next post: {{ .Title }}</a></li>{{ end }}
         </ul>
       </nav>
     {{ end }}
