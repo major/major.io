@@ -2,12 +2,12 @@
 
 ## Project shape
 - This repo is a Hugo static site for `https://major.io/`; `hugo.yaml` is the source of truth.
-- Hugo 0.170.0 and later have one edition. Earlier versions had a separate Extended edition. `.hugo-version` pins the deploy version, while `hugo.yaml` declares the minimum supported version.
+- Hugo 0.170.0 and later have one edition. Earlier versions had a separate Extended edition. `.hugo-version` pins the version for PR CI and deploy builds, while `hugo.yaml` declares the minimum supported version.
 - Marginalia is a local theme in `themes/marginalia/`. The old Go module files are retained for rollback; Hugo does not import Terminal.
 - Posts live under `content/posts/` as page bundles like `content/posts/2026/example-slug/index.md`. Keep assets beside `index.md` and reference bundled images from the post body. Marginalia does not render front matter covers.
 
 ## Commands
-- Production build command, also used by PR CI (the Hugo versions differ; see the Hugo bullets above): `HUGO_ENVIRONMENT=production HUGO_ENV=production hugo --gc --minify`.
+- Production build command, also used by PR CI: `HUGO_ENVIRONMENT=production HUGO_ENV=production hugo --gc --minify`.
 - If only the downloaded CI binary is available, CI runs `./hugo --gc --minify` after fetching the `hugo_extended_*` archive. For Hugo 0.170.0 and later, that name is a legacy alias for the single edition.
 - Cloudflare Pages uses `sh scripts/build-cloudflare.sh`; it downloads the `hugo_extended_*` archive for the version in `.hugo-version`, uses `CF_PAGES_URL` as `--baseURL` when present, and writes `public/`.
 - Verify content and theme changes with a production Hugo build followed by `python3 scripts/check-marginalia.py`. PR CI runs the same smoke check after building. There is no site lint, pre-commit, Makefile, justfile, or Taskfile suite. The `infrastructure/` checks are listed under AWS migration below.
