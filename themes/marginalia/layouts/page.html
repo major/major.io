@@ -30,5 +30,17 @@
   {{ if and (not $post) .Params.toc .TableOfContents }}<details class="toc"><summary>{{ site.Params.toctitle | default "Table of contents" }}</summary>{{ .TableOfContents }}</details>{{ end }}
   <div class="prose">{{ $content }}</div>
   {{ with .GetTerms "tags" }}<footer class="post-tags"><span class="muted">Topics:</span> {{ range . }}<a href="{{ .RelPermalink }}">{{ .LinkTitle }}</a> {{ end }}</footer>{{ end }}
+  {{ if $post }}
+    {{ $older := .PrevInSection }}
+    {{ $newer := .NextInSection }}
+    {{ if or $older $newer }}
+      <nav aria-label="Post navigation">
+        <ul>
+          {{ with $older }}<li><a href="{{ .RelPermalink }}" rel="prev">Older: {{ .Title }}</a></li>{{ end }}
+          {{ with $newer }}<li><a href="{{ .RelPermalink }}" rel="next">Newer: {{ .Title }}</a></li>{{ end }}
+        </ul>
+      </nav>
+    {{ end }}
+  {{ end }}
 </article>
 {{ end }}
