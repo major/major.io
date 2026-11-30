@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Smoke-check the built site and the homepage's uncompressed resource budget."""
 from collections import Counter
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -118,8 +119,58 @@ def check_short_post_has_no_toc():
     assert 'On this page' not in html and 'TableOfContents' not in html, 'Short post has a TOC'
 
 
+def check_post_navigation():
+    """Check named post navigation against the newest-first archive order."""
+    archive = (ROOT / 'archives/index.html').read_text()
+    posts = [link for link in Page(archive).links if urlsplit(link).path.startswith('/p/')]
+    assert len(posts) >= 3, 'Post navigation needs an interior post and two boundaries'
+    nav_pattern = r'<nav\b[^>]*>.*?</nav>'
+
+    for index in (1, 0, len(posts) - 1):
+        path = posts[index]
+        html = (ROOT / unquote(urlsplit(path).path).lstrip('/') / 'index.html').read_text()
+        navs = [
+            nav for nav in re.findall(nav_pattern, html, re.S)
+            if Page(nav).starts[0][1].get('aria-label') == 'Post navigation'
+        ]
+        expected = {}
+        for offset, rel, direction in ((1, 'prev', 'Older'), (-1, 'next', 'Newer')):
+            neighbor = index + offset
+            if 0 <= neighbor < len(posts):
+                target = posts[neighbor]
+                target_page = Page(
+                    (ROOT / unquote(urlsplit(target).path).lstrip('/') / 'index.html').read_text()
+                )
+                expected[rel] = (target, f'{direction}: {target_page.h1_texts[0]}')
+
+        assert len(navs) == 1, f'{path} needs one named post navigation landmark'
+        links = re.findall(r'(<a\b[^>]*>)(.*?)</a>', navs[0], re.S)
+        assert len(links) == len(expected), f'{path} has the wrong number of neighbor links'
+        actual = {}
+        for start, body in links:
+            attrs = Page(start).starts[0][1]
+            text = ' '.join(unescape(re.sub(r'<[^>]+>', '', body)).split())
+            actual[attrs.get('rel')] = (attrs.get('href'), text)
+        assert actual == expected, f'{path} has unexpected neighbors: {actual}'
+        assert all(
+            'disabled' not in attrs and attrs.get('aria-disabled') != 'true'
+            for _, attrs in Page(navs[0]).starts
+        ), f'{path} must not render disabled navigation'
+
+    for path in ('index.html', 'posts/index.html', 'archives/index.html', 'cv/index.html'):
+        page = Page((ROOT / path).read_text())
+        assert not any(
+            (tag == 'nav' and attrs.get('aria-label') == 'Post navigation')
+            or (tag == 'a' and attrs.get('rel') in {'prev', 'next'} and re.match(
+                r'/p/', attrs.get('href', '')
+            ))
+            for tag, attrs in page.starts
+        ), f'{path} must not render post navigation'
+
+
 check_short_post_has_no_toc()
 check_nested_post_toc()
+check_post_navigation()
 
 for name in ['index.html', 'posts/index.html', 'tags/index.html', 'archives/index.html', 'cv/index.html', 'p/on-token-budgets/index.html', '404.html']:
     path = ROOT / name
