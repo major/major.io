@@ -26,4 +26,4 @@ pyftsubset package/files/iosevka-latin-400-normal.woff2 \
   --flavor=woff2 --no-hinting --output-file=iosevka-latin-400-normal.woff2
 ```
 
-Copy the output to `static/fonts/` in the theme and `package/LICENSE` to `static/fonts/iosevka-LICENSE.txt`. The smoke check permits only these two stylesheet URLs, counts each font once in the homepage budget of less than 100,000 bytes, and caps combined font bytes at 40,000. Existing unused assets are retained for rollback, not loaded by Marginalia.
+Copy the output to `static/fonts/` in the theme and `package/LICENSE` to `static/fonts/iosevka-LICENSE.txt`. The smoke check permits only these two stylesheet URLs, counts each font once in the homepage budget of less than 100,000 bytes, and caps combined font bytes at 40,000.

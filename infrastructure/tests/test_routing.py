@@ -233,7 +233,7 @@ process.stdout.write(JSON.stringify(requests.map(request => handler({request})))
             "/tags/linux/index.xml": None,
             "/bundle.min.js": None,
             "/favicon.ico": None,
-            "/fonts/JetBrainsMono-Regular.woff2": None,
+            "/fonts/iosevka-latin-400-normal.woff2": None,
             "/sitemap.xml": None,
             "/404.html": None,
             "/CNAME": None,
