@@ -587,13 +587,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(deploy_names.index("Download site artifact"), deploy_names.index("Deploy site"))
 
     def test_workflow_triggers(self):
-        """Publish on main pushes and the Pages schedule, and keep manual preview as default."""
+        """Run only on main pushes or manual dispatch, with manual preview as default."""
         workflow = yaml.safe_load(WORKFLOW_PATH.read_text())
         triggers = workflow.get("on", workflow.get(True))
-        self.assertEqual(set(triggers), {"push", "schedule", "workflow_dispatch"})
+        self.assertEqual(set(triggers), {"push", "workflow_dispatch"})
         self.assertEqual(triggers["push"], {"branches": ["main"]})
-        pages = yaml.safe_load(WORKFLOW_PATH.with_name("github_pages.yml").read_text())
-        self.assertEqual(triggers["schedule"], pages.get("on", pages.get(True))["schedule"])
         self.assertEqual(
             triggers["workflow_dispatch"],
             {"inputs": {"mode": {
@@ -707,7 +705,6 @@ class WorkflowTests(unittest.TestCase):
             output = Path(directory) / "github-output"
             for event, mode, expected in (
                 ("push", None, "live"),
-                ("schedule", "", "live"),
                 ("push", "preview", "live"),
                 ("workflow_dispatch", "preview", "preview"),
                 ("workflow_dispatch", "live", "live"),
@@ -715,6 +712,7 @@ class WorkflowTests(unittest.TestCase):
                 ("workflow_dispatch", "wrong", None),
                 ("workflow_dispatch", "", None),
                 ("workflow_dispatch", None, None),
+                ("schedule", "", None),
                 ("pull_request", "live", None),
                 (None, "live", None),
             ):

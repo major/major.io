@@ -1,12 +1,9 @@
 name: Deploy to AWS
 
-# 🚀 Publish on main pushes and the daily schedule. Manual runs default to preview.
+# 🚀 Publish on main pushes. Manual runs default to preview.
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: '17 6 * * *'  # Match the GitHub Pages schedule.
-      timezone: America/New_York
   workflow_dispatch:
     inputs:
       mode:
@@ -107,7 +104,7 @@ jobs:
           DEPLOY_MODE: ${{ inputs.mode }}
         run: |
           case "$DEPLOY_EVENT" in
-            push|schedule) mode=live ;;
+            push) mode=live ;;
             workflow_dispatch)
               case "${DEPLOY_MODE:-}" in
                 preview|live) mode="$DEPLOY_MODE" ;;
