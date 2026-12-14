@@ -255,3 +255,34 @@ assert (
     and 'https://www.youtube.com/watch?v=d56u3fCJyfc' in Page(description).links
 ), 'AI tag feed Dune talk description is missing the final paragraph or YouTube watch link'
 print(f'Marginalia homepage: {size:,} bytes (HTML + referenced local assets, including {font_size:,} font bytes)')
+
+tag = (ROOT / 'tags/technology/index.html').read_text()
+previews = re.findall(r'<article class=["\']?post-preview["\']?>(.*?)</article>', tag, re.S)
+assert any(
+    'it’s what you want to make of it' in unescape(paragraph)
+    for preview in previews if '/p/ham-radio-faq/' in preview
+    for paragraph in re.findall(r'<p>(.*?)</p>', preview, re.S)
+), 'Ham Radio FAQ preview needs a readable excerpt with a decoded apostrophe'
+
+error = Page((ROOT / '404.html').read_text())
+assert any(
+    name == 'meta' and attrs.get('name') == 'robots' and attrs.get('content') == 'noindex'
+    for name, attrs in error.starts
+), '404 document should be noindex'
+assert not any(
+    name == 'link' and attrs.get('rel') == 'canonical' for name, attrs in error.starts
+), '404 document should not advertise a canonical'
+
+locations = [node.text for node in ET.parse(ROOT / 'sitemap.xml').findall('.//{*}loc')]
+assert 'https://major.io/tags/' in locations, 'Tag index missing from sitemap'
+assert len(locations) == len(set(locations)), 'Duplicate sitemap locations'
+assert not (ROOT / 'categories/index.html').exists(), 'Unexpected categories index. Rebuild with --cleanDestinationDir'
+for location in locations:
+    url = urlsplit(location)
+    assert (url.scheme, url.netloc) == ('https', 'major.io'), location
+    assert not url.path.startswith('/categories/'), location
+    path = ROOT / unquote(url.path).lstrip('/')
+    if url.path.endswith('/'):
+        path /= 'index.html'
+    assert path.is_file(), f'Missing sitemap target: {location}'
+print(f'SEO checks: {len(locations)} sitemap URLs')

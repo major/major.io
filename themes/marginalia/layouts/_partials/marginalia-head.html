@@ -5,8 +5,8 @@
 {{ $description := site.Params.subtitle }}
 {{ if not .IsHome }}{{ $description = .Description | default .Summary | plainify }}{{ end }}
 {{ with $description }}<meta name="description" content="{{ . }}"><meta property="og:description" content="{{ . }}">{{ end }}
-<link rel="canonical" href="{{ .Permalink }}">
-{{ if .Params.noindex }}<meta name="robots" content="noindex">{{ end }}
+{{ if ne .Kind "404" }}<link rel="canonical" href="{{ .Permalink }}">{{ end }}
+{{ if or (eq .Kind "404") .Params.noindex }}<meta name="robots" content="noindex">{{ end }}
 <meta property="og:title" content="{{ .Title }}">
 <meta property="og:type" content="{{ if and .IsPage (eq .Section "posts") }}article{{ else }}website{{ end }}">
 <meta property="og:url" content="{{ .Permalink }}">
