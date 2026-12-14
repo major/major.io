@@ -7,6 +7,9 @@ enableGitInfo: true
 enableRobotsTXT: true
 summaryLength: 0
 
+taxonomies:
+  tag: tags
+
 pagination:
   pagerSize: 10
 
